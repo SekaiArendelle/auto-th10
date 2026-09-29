@@ -14,15 +14,12 @@ from ..policy import BOMB_POWER_COST, EvasivePolicy
 from .actions import ActionSpec, ModelAction, decode_action, encode_action
 from .features import FeatureSpec, perceived_observation
 
-PREFERRED_MOVEMENT_MASS = 0.5
-
-
 @dataclass(frozen=True, slots=True)
 class TeacherAnnotation:
-    """One preferred action plus a distribution over equally safe movements."""
+    """One preferred action plus the movements that survive the safety horizon."""
 
     action: ModelAction
-    movement_probabilities: tuple[float, ...]
+    safe_movements: tuple[bool, ...]
 
     @property
     def movement(self) -> int:
@@ -79,26 +76,13 @@ class EvasiveTeacher:
         recommended, alternatives = self.policy.recommend_with_alternatives(perceived)
         action = encode_action(recommended)
         movements = {encode_action(candidate).movement for candidate in alternatives}
-        if len(movements) == 1:
-            probabilities = tuple(
-                1.0 if movement == action.movement else 0.0
-                for movement in range(ActionSpec().movement_choices)
-            )
-        else:
-            alternative_probability = (1.0 - PREFERRED_MOVEMENT_MASS) / (
-                len(movements) - 1
-            )
-            probabilities = tuple(
-                PREFERRED_MOVEMENT_MASS
-                if movement == action.movement
-                else alternative_probability
-                if movement in movements
-                else 0.0
-                for movement in range(ActionSpec().movement_choices)
-            )
+        safe_movements = tuple(
+            movement in movements
+            for movement in range(ActionSpec().movement_choices)
+        )
         self._bomb_available = perceived.snapshot.power >= BOMB_POWER_COST
         self._waiting_for_feedback = True
-        return TeacherAnnotation(action=action, movement_probabilities=probabilities)
+        return TeacherAnnotation(action=action, safe_movements=safe_movements)
 
     def feedback(
         self, action: ModelAction | TeacherAnnotation, *, frames: int

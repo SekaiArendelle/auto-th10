@@ -62,12 +62,17 @@ def memory_reward(
     *,
     frames: int,
     spec: RewardSpec = RewardSpec(),
+    bomb_allowed: bool | None = None,
 ) -> RewardBreakdown:
     """Score one transition using only memory data and the applied action."""
     frame_count = _require_integer(frames, "frames")
     if frame_count < 1:
         raise ValueError("frames must be positive")
     action_value = _require_integer(action, "action")
+    if bomb_allowed is None:
+        bomb_allowed = previous.power >= BOMB_POWER_COST
+    elif not isinstance(bomb_allowed, bool):
+        raise TypeError("bomb_allowed must be a boolean or None")
 
     score_gain = max(0, current.score - previous.score)
     score = min(score_gain / spec.score_scale, spec.score_clip)
@@ -80,7 +85,7 @@ def memory_reward(
         invalid_bomb=(
             -spec.invalid_bomb_penalty
             if action_value & int(Action.BOMB)
-            and previous.power < BOMB_POWER_COST
+            and not bomb_allowed
             else 0.0
         ),
         game_over=-spec.game_over_penalty if newly_game_over else 0.0,

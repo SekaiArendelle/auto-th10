@@ -12,6 +12,8 @@ from torch import nn
 
 from .actions import ModelAction
 from .gym_env import MemoryGymEnv
+from .dagger import ImitationBatch
+from .imitation import imitation_loss
 from .model import ActorCritic
 
 
@@ -19,7 +21,9 @@ from .model import ActorCritic
 class PpoSample:
     features: np.ndarray
     action: ModelAction
-    log_prob: float
+    movement_log_prob: float
+    bomb_log_prob: float
+    bomb_allowed: bool
     value: float
     reward: float
     frames: int
@@ -44,7 +48,9 @@ class PpoRollout:
 class PpoBatch:
     observations: torch.Tensor
     actions: torch.Tensor
-    old_log_probs: torch.Tensor
+    old_movement_log_probs: torch.Tensor
+    old_bomb_log_probs: torch.Tensor
+    bomb_allowed: torch.Tensor
     old_values: torch.Tensor
     advantages: torch.Tensor
     returns: torch.Tensor
@@ -56,6 +62,9 @@ class PpoMetrics:
     policy: float
     value: float
     entropy: float
+    movement_entropy: float
+    bomb_entropy: float
+    imitation: float
     approximate_kl: float
     clip_fraction: float
 
@@ -81,7 +90,8 @@ def collect_ppo_rollout(
     terminated = False
     try:
         for _ in range(steps):
-            selected = model.act(current)
+            bomb_allowed = env.bomb_allowed
+            selected = model.act(current, bomb_allowed=bomb_allowed)
             action = selected.action
             next_features, reward, terminated, truncated, info = env.step(
                 np.asarray((action.movement, int(action.bomb)), dtype=np.int64)
@@ -97,7 +107,9 @@ def collect_ppo_rollout(
                 PpoSample(
                     features=stored_features,
                     action=action,
-                    log_prob=selected.log_prob,
+                    movement_log_prob=selected.movement_log_prob,
+                    bomb_log_prob=selected.bomb_log_prob,
+                    bomb_allowed=bomb_allowed,
                     value=selected.value,
                     reward=float(reward),
                     frames=int(info["delta_frames"]),
@@ -164,9 +176,19 @@ def prepare_ppo_batch(
         dtype=torch.long,
         device=device,
     )
-    old_log_probs = torch.tensor(
-        [sample.log_prob for sample in rollout.samples],
+    old_movement_log_probs = torch.tensor(
+        [sample.movement_log_prob for sample in rollout.samples],
         dtype=torch.float32,
+        device=device,
+    )
+    old_bomb_log_probs = torch.tensor(
+        [sample.bomb_log_prob for sample in rollout.samples],
+        dtype=torch.float32,
+        device=device,
+    )
+    bomb_allowed = torch.tensor(
+        [sample.bomb_allowed for sample in rollout.samples],
+        dtype=torch.bool,
         device=device,
     )
     old_values = torch.tensor(
@@ -179,7 +201,9 @@ def prepare_ppo_batch(
     return PpoBatch(
         observations=observations,
         actions=actions,
-        old_log_probs=old_log_probs,
+        old_movement_log_probs=old_movement_log_probs,
+        old_bomb_log_probs=old_bomb_log_probs,
+        bomb_allowed=bomb_allowed,
         old_values=old_values,
         advantages=advantage_tensor,
         returns=returns,
@@ -196,7 +220,12 @@ def update_ppo(
     clip_ratio: float = 0.2,
     value_clip: float = 0.2,
     value_coefficient: float = 0.5,
-    entropy_coefficient: float = 0.01,
+    movement_entropy_coefficient: float = 0.001,
+    bomb_entropy_coefficient: float = 0.0,
+    imitation_batch: ImitationBatch | None = None,
+    imitation_coefficient: float = 0.1,
+    safe_movement_coefficient: float = 0.25,
+    bomb_positive_weight: float = 4.0,
     max_grad_norm: float = 0.5,
     target_kl: float | None = None,
 ) -> tuple[PpoMetrics, ...]:
@@ -208,8 +237,14 @@ def update_ppo(
     value_weight = _require_nonnegative_finite(
         value_coefficient, "value_coefficient"
     )
-    entropy_weight = _require_nonnegative_finite(
-        entropy_coefficient, "entropy_coefficient"
+    movement_entropy_weight = _require_nonnegative_finite(
+        movement_entropy_coefficient, "movement_entropy_coefficient"
+    )
+    bomb_entropy_weight = _require_nonnegative_finite(
+        bomb_entropy_coefficient, "bomb_entropy_coefficient"
+    )
+    imitation_weight = _require_nonnegative_finite(
+        imitation_coefficient, "imitation_coefficient"
     )
     gradient_limit = _require_positive_finite(max_grad_norm, "max_grad_norm")
     kl_limit = (
@@ -221,7 +256,9 @@ def update_ppo(
     if batch.actions.shape != (count, 2):
         raise ValueError("actions must have shape (batch, 2)")
     for name, tensor in (
-        ("old_log_probs", batch.old_log_probs),
+        ("old_movement_log_probs", batch.old_movement_log_probs),
+        ("old_bomb_log_probs", batch.old_bomb_log_probs),
+        ("bomb_allowed", batch.bomb_allowed),
         ("old_values", batch.old_values),
         ("advantages", batch.advantages),
         ("returns", batch.returns),
@@ -241,16 +278,37 @@ def update_ppo(
             minibatch_size
         ):
             evaluation = model.evaluate_actions(
-                batch.observations[indices], batch.actions[indices]
+                batch.observations[indices],
+                batch.actions[indices],
+                bomb_allowed=batch.bomb_allowed[indices],
             )
-            log_ratio = evaluation.log_prob - batch.old_log_probs[indices]
-            ratio = log_ratio.exp()
+            movement_log_ratio = (
+                evaluation.movement_log_prob
+                - batch.old_movement_log_probs[indices]
+            )
+            bomb_log_ratio = (
+                evaluation.bomb_log_prob - batch.old_bomb_log_probs[indices]
+            )
+            movement_ratio = movement_log_ratio.exp()
+            bomb_ratio = bomb_log_ratio.exp()
             selected_advantages = advantages[indices]
-            policy = torch.maximum(
-                -selected_advantages * ratio,
+            movement_policy = torch.maximum(
+                -selected_advantages * movement_ratio,
                 -selected_advantages
-                * ratio.clamp(1.0 - policy_clip, 1.0 + policy_clip),
+                * movement_ratio.clamp(1.0 - policy_clip, 1.0 + policy_clip),
             ).mean()
+            allowed = batch.bomb_allowed[indices]
+            if bool(allowed.any().item()):
+                bomb_policy = torch.maximum(
+                    -selected_advantages[allowed] * bomb_ratio[allowed],
+                    -selected_advantages[allowed]
+                    * bomb_ratio[allowed].clamp(
+                        1.0 - policy_clip, 1.0 + policy_clip
+                    ),
+                ).mean()
+            else:
+                bomb_policy = movement_policy.new_zeros(())
+            policy = movement_policy + bomb_policy
             value_delta = evaluation.value - batch.old_values[indices]
             clipped_values = batch.old_values[indices] + value_delta.clamp(
                 -critic_clip, critic_clip
@@ -259,22 +317,66 @@ def update_ppo(
                 (evaluation.value - batch.returns[indices]).square(),
                 (clipped_values - batch.returns[indices]).square(),
             ).mean()
-            entropy = evaluation.entropy.mean()
-            total = policy + value_weight * value - entropy_weight * entropy
+            movement_entropy = evaluation.movement_entropy.mean()
+            bomb_entropy = evaluation.bomb_entropy[allowed].mean() if bool(
+                allowed.any().item()
+            ) else movement_entropy.new_zeros(())
+            anchor = movement_entropy.new_zeros(())
+            if imitation_batch is not None and imitation_weight:
+                anchor_indices = indices.remainder(
+                    imitation_batch.observations.shape[0]
+                )
+                anchor = imitation_loss(
+                    model,
+                    imitation_batch.observations[anchor_indices],
+                    imitation_batch.teacher_actions[anchor_indices],
+                    teacher_safe_movements=(
+                        imitation_batch.teacher_safe_movements[anchor_indices]
+                    ),
+                    safe_movement_coefficient=safe_movement_coefficient,
+                    bomb_positive_weight=bomb_positive_weight,
+                ).total
+            entropy = movement_entropy + bomb_entropy
+            total = (
+                policy
+                + value_weight * value
+                + imitation_weight * anchor
+                - movement_entropy_weight * movement_entropy
+                - bomb_entropy_weight * bomb_entropy
+            )
             optimizer.zero_grad(set_to_none=True)
             total.backward()
             nn.utils.clip_grad_norm_(model.parameters(), gradient_limit)
             optimizer.step()
             with torch.no_grad():
-                approximate_kl = ((ratio - 1.0) - log_ratio).mean()
-                clip_fraction = (
-                    (ratio - 1.0).abs() > policy_clip
+                movement_kl = (
+                    (movement_ratio - 1.0) - movement_log_ratio
+                ).mean()
+                movement_clip_fraction = (
+                    (movement_ratio - 1.0).abs() > policy_clip
                 ).float().mean()
+                if bool(allowed.any().item()):
+                    bomb_kl = (
+                        (bomb_ratio[allowed] - 1.0) - bomb_log_ratio[allowed]
+                    ).mean()
+                    bomb_clip_fraction = (
+                        (bomb_ratio[allowed] - 1.0).abs() > policy_clip
+                    ).float().mean()
+                else:
+                    bomb_kl = movement_kl.new_zeros(())
+                    bomb_clip_fraction = movement_clip_fraction.new_zeros(())
+                approximate_kl = movement_kl + bomb_kl
+                clip_fraction = 0.5 * (
+                    movement_clip_fraction + bomb_clip_fraction
+                )
             result = PpoMetrics(
                 total=float(total.detach().item()),
                 policy=float(policy.detach().item()),
                 value=float(value.detach().item()),
                 entropy=float(entropy.detach().item()),
+                movement_entropy=float(movement_entropy.detach().item()),
+                bomb_entropy=float(bomb_entropy.detach().item()),
+                imitation=float(anchor.detach().item()),
                 approximate_kl=float(approximate_kl.item()),
                 clip_fraction=float(clip_fraction.item()),
             )
@@ -301,7 +403,12 @@ def run_ppo_iteration(
     clip_ratio: float = 0.2,
     value_clip: float = 0.2,
     value_coefficient: float = 0.5,
-    entropy_coefficient: float = 0.01,
+    movement_entropy_coefficient: float = 0.001,
+    bomb_entropy_coefficient: float = 0.0,
+    imitation_batch: ImitationBatch | None = None,
+    imitation_coefficient: float = 0.1,
+    safe_movement_coefficient: float = 0.25,
+    bomb_positive_weight: float = 4.0,
     max_grad_norm: float = 0.5,
     target_kl: float | None = None,
     prepare_updates: Callable[[PpoRollout, tuple[PpoMetrics, ...]], None]
@@ -352,7 +459,11 @@ def run_ppo_iteration(
             )
             live = False
         else:
-            bootstrap = model.act(boundary_features, deterministic=True).value
+            bootstrap = model.act(
+                boundary_features,
+                deterministic=True,
+                bomb_allowed=env.bomb_allowed,
+            ).value
             rollout = replace(
                 rollout,
                 bootstrap_value=bootstrap,
@@ -372,7 +483,12 @@ def run_ppo_iteration(
         clip_ratio=clip_ratio,
         value_clip=value_clip,
         value_coefficient=value_coefficient,
-        entropy_coefficient=entropy_coefficient,
+        movement_entropy_coefficient=movement_entropy_coefficient,
+        bomb_entropy_coefficient=bomb_entropy_coefficient,
+        imitation_batch=imitation_batch,
+        imitation_coefficient=imitation_coefficient,
+        safe_movement_coefficient=safe_movement_coefficient,
+        bomb_positive_weight=bomb_positive_weight,
         max_grad_norm=max_grad_norm,
         target_kl=target_kl,
     )
@@ -419,7 +535,12 @@ def run_ppo_iteration(
                 clip_ratio=clip_ratio,
                 value_clip=value_clip,
                 value_coefficient=value_coefficient,
-                entropy_coefficient=entropy_coefficient,
+                movement_entropy_coefficient=movement_entropy_coefficient,
+                bomb_entropy_coefficient=bomb_entropy_coefficient,
+                imitation_batch=imitation_batch,
+                imitation_coefficient=imitation_coefficient,
+                safe_movement_coefficient=safe_movement_coefficient,
+                bomb_positive_weight=bomb_positive_weight,
                 max_grad_norm=max_grad_norm,
                 target_kl=target_kl,
             )

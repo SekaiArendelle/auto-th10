@@ -161,6 +161,32 @@ class MemoryGymEnvTests(unittest.TestCase):
         self.assertEqual(later_info["frames_since_bomb"], 7)
         self.assertLess(after_bomb[7], later[7])
 
+    def test_previous_movement_history_tracks_elapsed_frames(self) -> None:
+        session = FakeSession(snapshots=(make_snapshot(),), frame_step=2)
+        env = self.make_env(session)
+        env.reset()
+
+        observation, _, _, _, info = env.step(
+            np.asarray([3, 0], dtype=np.int64)
+        )
+
+        self.assertEqual(info["previous_movement"], 3)
+        self.assertEqual(info["frames_since_movement_change"], 2)
+        self.assertEqual(observation[15], 1.0)
+        self.assertAlmostEqual(observation[29], 2.0 / 120.0)
+
+    def test_bomb_during_cooldown_is_penalized_with_remaining_power(self) -> None:
+        session = FakeSession(snapshots=(make_snapshot(power=40),), frame_step=1)
+        env = self.make_env(session)
+        env.reset()
+
+        env.step(np.asarray([0, 1], dtype=np.int64))
+        _, reward, _, _, info = env.step(np.asarray([0, 1], dtype=np.int64))
+
+        self.assertFalse(info["bomb_allowed"])
+        self.assertEqual(info["reward/invalid_bomb"], -2.0)
+        self.assertAlmostEqual(reward, -1.999)
+
     def test_unavailable_bomb_does_not_start_bomb_history(self) -> None:
         session = FakeSession(
             snapshots=(make_snapshot(power=19), make_snapshot(power=20))

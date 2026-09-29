@@ -71,6 +71,24 @@ class MemoryFeatureEncoderTests(unittest.TestCase):
             0.5,
             0.5,
             0.5,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
             -150.0 / 400.0,
             -210.0 / 480.0,
             20.0 / 400.0,
@@ -194,6 +212,24 @@ class MemoryFeatureEncoderTests(unittest.TestCase):
         self.assertEqual(never[7], 1.0)
         self.assertEqual(recent[7], -1.0)
         self.assertEqual(ready[7], 1.0)
+
+    def test_action_history_and_bomb_cooldown_are_explicit_features(self) -> None:
+        spec = FeatureSpec(
+            max_enemies=0, max_bullets=0, max_lasers=0, max_resources=0
+        )
+        observation = observe(make_snapshot(power=20))
+
+        recent = MemoryFeatureEncoder(spec).encode(
+            observation,
+            frames_since_bomb=0,
+            previous_movement=3,
+            frames_since_movement_change=60,
+        )
+
+        self.assertEqual(recent[4], 0.0)
+        self.assertEqual(sum(recent[12:29]), 1.0)
+        self.assertEqual(recent[15], 1.0)
+        self.assertEqual(recent[29], 0.5)
 
     def test_threatening_bullets_are_kept_ahead_of_nearer_safe_ones(self) -> None:
         spec = FeatureSpec(

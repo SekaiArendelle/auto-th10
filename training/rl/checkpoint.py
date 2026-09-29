@@ -13,7 +13,7 @@ from .actions import ActionSpec
 from .features import FeatureSpec
 from .model import ActorCritic, ModelSpec
 
-CHECKPOINT_FORMAT_VERSION = 3
+CHECKPOINT_FORMAT_VERSION = 4
 
 
 class CheckpointError(ValueError):

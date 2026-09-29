@@ -16,9 +16,13 @@ from training.rl import gym_env as gym_env_module
 
 class FixedLearner:
     def act(
-        self, observation: np.ndarray, *, deterministic: bool = False
+        self,
+        observation: np.ndarray,
+        *,
+        deterministic: bool = False,
+        bomb_allowed: bool = True,
     ) -> ActionSample:
-        del observation
+        del observation, bomb_allowed
         if not deterministic:
             raise AssertionError("evaluation must request a deterministic action")
         return ActionSample(ModelAction(0, False), log_prob=0.0, value=0.0)

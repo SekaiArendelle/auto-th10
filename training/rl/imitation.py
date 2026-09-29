@@ -14,6 +14,7 @@ from .model import ActorCritic
 class ImitationLoss:
     total: torch.Tensor
     movement: torch.Tensor
+    safe_movement: torch.Tensor
     bomb: torch.Tensor
 
 
@@ -21,6 +22,7 @@ class ImitationLoss:
 class ImitationMetrics:
     total: float
     movement: float
+    safe_movement: float
     bomb: float
     movement_accuracy: float
     safe_movement_accuracy: float
@@ -32,46 +34,32 @@ def imitation_loss(
     observations: torch.Tensor,
     teacher_actions: torch.Tensor,
     *,
-    teacher_movement_probabilities: torch.Tensor | None = None,
+    teacher_safe_movements: torch.Tensor | None = None,
+    safe_movement_coefficient: float = 0.25,
     bomb_positive_weight: float = 4.0,
 ) -> ImitationLoss:
-    """Soft movement and weighted binary-bomb cross-entropy."""
+    """Preferred-action CE plus a small safe-set and weighted bomb loss."""
     weight = _require_positive_finite(bomb_positive_weight, "bomb_positive_weight")
+    safe_weight = _require_nonnegative_finite(
+        safe_movement_coefficient, "safe_movement_coefficient"
+    )
     if teacher_actions.ndim != 2 or teacher_actions.shape[1] != 2:
         raise ValueError("teacher_actions must have shape (batch, 2)")
     output = model(observations)
-    if teacher_movement_probabilities is None:
-        movement = functional.cross_entropy(
-            output.movement_logits, teacher_actions[:, 0]
-        )
+    movement = functional.cross_entropy(output.movement_logits, teacher_actions[:, 0])
+    if teacher_safe_movements is None:
+        safe_movement = movement.new_zeros(())
     else:
-        if teacher_movement_probabilities.shape != output.movement_logits.shape:
-            raise ValueError(
-                "teacher_movement_probabilities must match movement logits"
-            )
-        if (
-            not bool(torch.isfinite(teacher_movement_probabilities).all().item())
-            or bool((teacher_movement_probabilities < 0.0).any().item())
-            or not bool(
-                torch.allclose(
-                    teacher_movement_probabilities.sum(dim=1),
-                    torch.ones(
-                        teacher_movement_probabilities.shape[0],
-                        dtype=teacher_movement_probabilities.dtype,
-                        device=teacher_movement_probabilities.device,
-                    ),
-                    atol=1e-5,
-                    rtol=1e-5,
-                )
-            )
-        ):
-            raise ValueError(
-                "teacher_movement_probabilities must be probability rows"
-            )
-        movement = -(
-            teacher_movement_probabilities
-            * functional.log_softmax(output.movement_logits, dim=-1)
-        ).sum(dim=-1).mean()
+        _validate_safe_movements(
+            teacher_safe_movements, output.movement_logits, teacher_actions
+        )
+        masked_logits = output.movement_logits.masked_fill(
+            ~teacher_safe_movements, float("-inf")
+        )
+        safe_movement = (
+            torch.logsumexp(output.movement_logits, dim=-1)
+            - torch.logsumexp(masked_logits, dim=-1)
+        ).mean()
     bomb_weights = torch.tensor(
         (1.0, weight),
         dtype=output.bomb_logits.dtype,
@@ -80,7 +68,12 @@ def imitation_loss(
     bomb = functional.cross_entropy(
         output.bomb_logits, teacher_actions[:, 1], weight=bomb_weights
     )
-    return ImitationLoss(total=movement + bomb, movement=movement, bomb=bomb)
+    return ImitationLoss(
+        total=movement + safe_weight * safe_movement + bomb,
+        movement=movement,
+        safe_movement=safe_movement,
+        bomb=bomb,
+    )
 
 
 def update_imitation(
@@ -89,7 +82,8 @@ def update_imitation(
     observations: torch.Tensor,
     teacher_actions: torch.Tensor,
     *,
-    teacher_movement_probabilities: torch.Tensor | None = None,
+    teacher_safe_movements: torch.Tensor | None = None,
+    safe_movement_coefficient: float = 0.25,
     bomb_positive_weight: float = 4.0,
     max_grad_norm: float = 0.5,
 ) -> ImitationMetrics:
@@ -100,7 +94,8 @@ def update_imitation(
         model,
         observations,
         teacher_actions,
-        teacher_movement_probabilities=teacher_movement_probabilities,
+        teacher_safe_movements=teacher_safe_movements,
+        safe_movement_coefficient=safe_movement_coefficient,
         bomb_positive_weight=bomb_positive_weight,
     )
     losses.total.backward()
@@ -110,15 +105,16 @@ def update_imitation(
         output = model(observations)
         movement = output.movement_logits.argmax(dim=-1)
         bomb = output.bomb_logits.argmax(dim=-1)
-        if teacher_movement_probabilities is None:
+        if teacher_safe_movements is None:
             safe = movement == teacher_actions[:, 0]
         else:
-            safe = teacher_movement_probabilities.gather(
+            safe = teacher_safe_movements.gather(
                 1, movement.unsqueeze(1)
-            ).squeeze(1) > 0.0
+            ).squeeze(1)
     return ImitationMetrics(
         total=float(losses.total.detach().item()),
         movement=float(losses.movement.detach().item()),
+        safe_movement=float(losses.safe_movement.detach().item()),
         bomb=float(losses.bomb.detach().item()),
         movement_accuracy=float(
             (movement == teacher_actions[:, 0]).float().mean().item()
@@ -135,3 +131,24 @@ def _require_positive_finite(value: object, name: str) -> float:
     if not math.isfinite(checked) or checked <= 0.0:
         raise ValueError(f"{name} must be positive and finite")
     return checked
+
+
+def _require_nonnegative_finite(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number")
+    checked = float(value)
+    if not math.isfinite(checked) or checked < 0.0:
+        raise ValueError(f"{name} must be non-negative and finite")
+    return checked
+
+
+def _validate_safe_movements(
+    safe: torch.Tensor, logits: torch.Tensor, actions: torch.Tensor
+) -> None:
+    if safe.dtype != torch.bool or safe.shape != logits.shape:
+        raise ValueError("teacher_safe_movements must be a boolean logits-shaped tensor")
+    if not bool(safe.any(dim=1).all().item()):
+        raise ValueError("every teacher safe set must contain a movement")
+    preferred_is_safe = safe.gather(1, actions[:, :1]).squeeze(1)
+    if not bool(preferred_is_safe.all().item()):
+        raise ValueError("the preferred teacher movement must be safe")

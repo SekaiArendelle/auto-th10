@@ -8,9 +8,11 @@ from auto_th10 import env as env_module
 from fakes import FakeSession, make_environment, make_snapshot
 from training.rl import (
     ActorCritic,
+    ImitationBatch,
     MemoryGymEnv,
     ModelAction,
     ModelSpec,
+    PpoBatch,
     PpoRollout,
     PpoSample,
     prepare_ppo_batch,
@@ -40,24 +42,28 @@ class PpoTests(unittest.TestCase):
         rollout = PpoRollout(
             samples=(
                 PpoSample(
-                    features,
-                    ModelAction(0),
-                    -1.0,
-                    1.0,
-                    0.5,
-                    2,
-                    2,
-                    False,
+                    features=features,
+                    action=ModelAction(0),
+                    movement_log_prob=-1.0,
+                    bomb_log_prob=0.0,
+                    bomb_allowed=True,
+                    value=1.0,
+                    reward=0.5,
+                    frames=2,
+                    episode_frames=2,
+                    terminated=False,
                 ),
                 PpoSample(
-                    features,
-                    ModelAction(1),
-                    -2.0,
-                    2.0,
-                    0.25,
-                    1,
-                    3,
-                    False,
+                    features=features,
+                    action=ModelAction(1),
+                    movement_log_prob=-2.0,
+                    bomb_log_prob=0.0,
+                    bomb_allowed=True,
+                    value=2.0,
+                    reward=0.25,
+                    frames=1,
+                    episode_frames=3,
+                    terminated=False,
                 ),
             ),
             next_features=features,
@@ -82,14 +88,16 @@ class PpoTests(unittest.TestCase):
         rollout = PpoRollout(
             samples=(
                 PpoSample(
-                    features,
-                    ModelAction(0),
-                    0.0,
-                    4.0,
-                    -1.0,
-                    1,
-                    1,
-                    True,
+                    features=features,
+                    action=ModelAction(0),
+                    movement_log_prob=0.0,
+                    bomb_log_prob=0.0,
+                    bomb_allowed=True,
+                    value=4.0,
+                    reward=-1.0,
+                    frames=1,
+                    episode_frames=1,
+                    terminated=True,
                 ),
             ),
             next_features=features,
@@ -119,14 +127,16 @@ class PpoTests(unittest.TestCase):
             stored.flags.writeable = False
             samples.append(
                 PpoSample(
-                    stored,
-                    selected.action,
-                    selected.log_prob,
-                    selected.value,
-                    float(index + 1),
-                    1,
-                    index + 1,
-                    index == 2,
+                    features=stored,
+                    action=selected.action,
+                    movement_log_prob=selected.movement_log_prob,
+                    bomb_log_prob=selected.bomb_log_prob,
+                    bomb_allowed=True,
+                    value=selected.value,
+                    reward=float(index + 1),
+                    frames=1,
+                    episode_frames=index + 1,
+                    terminated=index == 2,
                 )
             )
         rollout = PpoRollout(
@@ -149,6 +159,128 @@ class PpoTests(unittest.TestCase):
         self.assertFalse(torch.equal(actor_before, model.movement_head.weight))
         self.assertFalse(torch.equal(value_before, model.value_head.weight))
         self.assertTrue(all(np.isfinite(metric.total) for metric in metrics))
+
+    def test_prepared_split_log_probs_match_the_behavior_policy(self) -> None:
+        model = ActorCritic(ModelSpec(3, hidden_sizes=(8,)))
+        features = np.zeros(3, dtype=np.float32)
+        selected = model.act(features, bomb_allowed=True)
+        rollout = PpoRollout(
+            samples=(
+                PpoSample(
+                    features=features,
+                    action=selected.action,
+                    movement_log_prob=selected.movement_log_prob,
+                    bomb_log_prob=selected.bomb_log_prob,
+                    bomb_allowed=True,
+                    value=selected.value,
+                    reward=0.0,
+                    frames=1,
+                    episode_frames=1,
+                    terminated=False,
+                ),
+            ),
+            next_features=features,
+            bootstrap_value=selected.value,
+            terminated=False,
+            boundary_reward=0.0,
+            boundary_frames=0,
+            episode_frames=1,
+        )
+
+        batch = prepare_ppo_batch(rollout)
+        evaluation = model.evaluate_actions(
+            batch.observations,
+            batch.actions,
+            bomb_allowed=batch.bomb_allowed,
+        )
+
+        torch.testing.assert_close(
+            batch.old_movement_log_probs, evaluation.movement_log_prob
+        )
+        torch.testing.assert_close(batch.old_bomb_log_probs, evaluation.bomb_log_prob)
+
+    def test_unavailable_rows_do_not_train_the_bomb_head(self) -> None:
+        model = ActorCritic(ModelSpec(3, hidden_sizes=(8,)))
+        observations = torch.randn((3, 3))
+        with torch.no_grad():
+            output = model(observations)
+            actions = torch.stack(
+                (output.movement_logits.argmax(dim=1), torch.zeros(3, dtype=torch.long)),
+                dim=1,
+            )
+            evaluation = model.evaluate_actions(
+                observations, actions, bomb_allowed=torch.zeros(3, dtype=torch.bool)
+            )
+        batch = PpoBatch(
+            observations=observations,
+            actions=actions,
+            old_movement_log_probs=evaluation.movement_log_prob,
+            old_bomb_log_probs=evaluation.bomb_log_prob,
+            bomb_allowed=torch.zeros(3, dtype=torch.bool),
+            old_values=evaluation.value,
+            advantages=torch.tensor((-1.0, 0.0, 1.0)),
+            returns=evaluation.value,
+        )
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
+        before = model.bomb_head.weight.detach().clone()
+
+        update_ppo(
+            model,
+            optimizer,
+            batch,
+            epochs=1,
+            batch_size=3,
+            value_coefficient=0.0,
+            movement_entropy_coefficient=0.0,
+            imitation_coefficient=0.0,
+        )
+
+        self.assertTrue(torch.equal(before, model.bomb_head.weight))
+
+    def test_imitation_anchor_updates_actor_without_ppo_advantage(self) -> None:
+        model = ActorCritic(ModelSpec(3, hidden_sizes=(8,)))
+        observations = torch.randn((3, 3))
+        with torch.no_grad():
+            output = model(observations)
+            actions = torch.stack(
+                (output.movement_logits.argmax(dim=1), torch.zeros(3, dtype=torch.long)),
+                dim=1,
+            )
+            evaluation = model.evaluate_actions(
+                observations, actions, bomb_allowed=torch.zeros(3, dtype=torch.bool)
+            )
+        batch = PpoBatch(
+            observations=observations,
+            actions=actions,
+            old_movement_log_probs=evaluation.movement_log_prob,
+            old_bomb_log_probs=evaluation.bomb_log_prob,
+            bomb_allowed=torch.zeros(3, dtype=torch.bool),
+            old_values=evaluation.value,
+            advantages=torch.zeros(3),
+            returns=evaluation.value,
+        )
+        teacher_actions = actions.clone()
+        teacher_actions[:, 0] = (teacher_actions[:, 0] + 1).remainder(17)
+        safe = torch.nn.functional.one_hot(
+            teacher_actions[:, 0], num_classes=17
+        ).to(torch.bool)
+        anchor = ImitationBatch(observations, teacher_actions, safe)
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
+        before = model.movement_head.weight.detach().clone()
+
+        update_ppo(
+            model,
+            optimizer,
+            batch,
+            epochs=1,
+            batch_size=3,
+            value_coefficient=0.0,
+            movement_entropy_coefficient=0.0,
+            imitation_batch=anchor,
+            imitation_coefficient=1.0,
+        )
+
+        self.assertFalse(torch.equal(before, model.movement_head.weight))
 
     def test_iteration_pauses_for_updates_and_resumes(self) -> None:
         session = FakeSession(snapshots=(make_snapshot(),))

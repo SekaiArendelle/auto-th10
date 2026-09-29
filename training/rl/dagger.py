@@ -26,6 +26,7 @@ class Learner(Protocol):
         observation: np.ndarray,
         *,
         deterministic: bool = False,
+        bomb_allowed: bool = True,
     ) -> ActionSample:
         """Choose one model action from an encoded observation."""
 
@@ -34,7 +35,7 @@ class Learner(Protocol):
 class DaggerSample:
     features: np.ndarray
     teacher_action: ModelAction
-    teacher_movement_probabilities: tuple[float, ...]
+    teacher_safe_movements: tuple[bool, ...]
     learner_action: ModelAction
     executed_action: ModelAction
     used_teacher: bool
@@ -60,7 +61,7 @@ class DaggerRollout:
 class ImitationBatch:
     observations: torch.Tensor
     teacher_actions: torch.Tensor
-    teacher_movement_probabilities: torch.Tensor
+    teacher_safe_movements: torch.Tensor
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,9 +119,9 @@ class DaggerBuffer:
             "capacity": self.capacity,
             "features": features,
             "teacher_actions": actions("teacher_action"),
-            "teacher_movement_probabilities": torch.tensor(
-                [sample.teacher_movement_probabilities for sample in samples],
-                dtype=torch.float32,
+            "teacher_safe_movements": torch.tensor(
+                [sample.teacher_safe_movements for sample in samples],
+                dtype=torch.bool,
             ).reshape((-1, ActionSpec().movement_choices)),
             "learner_actions": actions("learner_action"),
             "executed_actions": actions("executed_action"),
@@ -174,29 +175,16 @@ class DaggerBuffer:
             _buffer_tensor(state, name, torch.int64, (count, 2))
             for name in ("teacher_actions", "learner_actions", "executed_actions")
         )
-        movement_probabilities = _buffer_tensor(
+        safe_movements = _buffer_tensor(
             state,
-            "teacher_movement_probabilities",
-            torch.float32,
+            "teacher_safe_movements",
+            torch.bool,
             (count, movement_choices),
         )
         if count and (
-            not bool(torch.isfinite(movement_probabilities).all().item())
-            or bool((movement_probabilities < 0.0).any().item())
-            or not bool(
-                torch.allclose(
-                    movement_probabilities.sum(dim=1),
-                    torch.ones(
-                        count,
-                        dtype=movement_probabilities.dtype,
-                        device=movement_probabilities.device,
-                    ),
-                    atol=1e-5,
-                    rtol=1e-5,
-                )
-            )
+            not bool(safe_movements.any(dim=1).all().item())
         ):
-            raise ValueError("DAgger buffer contains invalid movement probabilities")
+            raise ValueError("DAgger buffer contains an empty movement safe set")
         for actions in action_tensors:
             if count and (
                 bool((actions[:, 0] < 0).any().item())
@@ -204,6 +192,10 @@ class DaggerBuffer:
                 or bool(((actions[:, 1] != 0) & (actions[:, 1] != 1)).any().item())
             ):
                 raise ValueError("DAgger buffer contains an invalid model action")
+        if count and not bool(
+            safe_movements.gather(1, action_tensors[0][:, :1]).all().item()
+        ):
+            raise ValueError("DAgger buffer preferred movement is not safe")
         used_teacher = _buffer_tensor(state, "used_teacher", torch.bool, (count,))
         rewards = _buffer_tensor(state, "rewards", torch.float64, (count,))
         frames = _buffer_tensor(state, "frames", torch.int64, (count,))
@@ -228,8 +220,8 @@ class DaggerBuffer:
                 DaggerSample(
                     features=feature,
                     teacher_action=_tensor_action(action_tensors[0], index),
-                    teacher_movement_probabilities=tuple(
-                        float(value) for value in movement_probabilities[index].tolist()
+                    teacher_safe_movements=tuple(
+                        bool(value) for value in safe_movements[index].tolist()
                     ),
                     learner_action=_tensor_action(action_tensors[1], index),
                     executed_action=_tensor_action(action_tensors[2], index),
@@ -296,15 +288,15 @@ class DaggerBuffer:
             dtype=torch.long,
             device=device,
         )
-        movement_probabilities = torch.tensor(
-            [sample.teacher_movement_probabilities for sample in chosen],
-            dtype=torch.float32,
+        safe_movements = torch.tensor(
+            [sample.teacher_safe_movements for sample in chosen],
+            dtype=torch.bool,
             device=device,
         )
         return ImitationBatch(
             observations=observations,
             teacher_actions=actions,
-            teacher_movement_probabilities=movement_probabilities,
+            teacher_safe_movements=safe_movements,
         )
 
 
@@ -363,7 +355,11 @@ def collect_dagger_rollout(
         for _ in range(steps):
             annotation = teacher.annotate(env.raw_observation)
             teacher_action = annotation.action
-            learner_sample = learner.act(current, deterministic=deterministic_learner)
+            learner_sample = learner.act(
+                current,
+                deterministic=deterministic_learner,
+                bomb_allowed=env.bomb_allowed,
+            )
             learner_action = learner_sample.action
             use_teacher = beta >= 1.0 or (beta > 0.0 and rng.random() < beta)
             executed_action = teacher_action if use_teacher else learner_action
@@ -381,9 +377,7 @@ def collect_dagger_rollout(
                 DaggerSample(
                     features=stored_features,
                     teacher_action=teacher_action,
-                    teacher_movement_probabilities=(
-                        annotation.movement_probabilities
-                    ),
+                    teacher_safe_movements=annotation.safe_movements,
                     learner_action=learner_action,
                     executed_action=executed_action,
                     used_teacher=use_teacher,
@@ -430,6 +424,7 @@ def run_dagger_iteration(
     update_steps: int,
     bomb_fraction: float | None = None,
     bomb_positive_weight: float = 4.0,
+    safe_movement_coefficient: float = 0.25,
     rng: random.Random,
     after_updates: Callable[
         [DaggerRollout, tuple[ImitationMetrics, ...]], None
@@ -487,9 +482,8 @@ def run_dagger_iteration(
                     optimizer,
                     batch.observations,
                     batch.teacher_actions,
-                    teacher_movement_probabilities=(
-                        batch.teacher_movement_probabilities
-                    ),
+                    teacher_safe_movements=batch.teacher_safe_movements,
+                    safe_movement_coefficient=safe_movement_coefficient,
                     bomb_positive_weight=bomb_positive_weight,
                 )
             )

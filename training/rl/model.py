@@ -77,9 +77,19 @@ class ActorCriticOutput:
 
 @dataclass(frozen=True, slots=True)
 class ActionEvaluation:
-    log_prob: torch.Tensor
-    entropy: torch.Tensor
+    movement_log_prob: torch.Tensor
+    bomb_log_prob: torch.Tensor
+    movement_entropy: torch.Tensor
+    bomb_entropy: torch.Tensor
     value: torch.Tensor
+
+    @property
+    def log_prob(self) -> torch.Tensor:
+        return self.movement_log_prob + self.bomb_log_prob
+
+    @property
+    def entropy(self) -> torch.Tensor:
+        return self.movement_entropy + self.bomb_entropy
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +97,8 @@ class ActionSample:
     action: ModelAction
     log_prob: float
     value: float
+    movement_log_prob: float = 0.0
+    bomb_log_prob: float = 0.0
 
 
 class ActorCritic(nn.Module):
@@ -107,15 +119,23 @@ class ActorCritic(nn.Module):
             self._build_entity_attention()
 
     def _build_mlp(self) -> None:
-        layers, output_size = _mlp_layers(
+        actor_layers, actor_size = _mlp_layers(
             self.spec.observation_size, self.spec.hidden_sizes
         )
-        self.trunk = nn.Sequential(*layers) if layers else nn.Identity()
-        self.movement_head = nn.Linear(
-            output_size, self.action_spec.movement_choices
+        critic_layers, critic_size = _mlp_layers(
+            self.spec.observation_size, self.spec.hidden_sizes
         )
-        self.bomb_head = nn.Linear(output_size, self.action_spec.bomb_choices)
-        self.value_head = nn.Linear(output_size, 1)
+        self.actor = (
+            nn.Sequential(*actor_layers) if actor_layers else nn.Identity()
+        )
+        self.critic = (
+            nn.Sequential(*critic_layers) if critic_layers else nn.Identity()
+        )
+        self.movement_head = nn.Linear(
+            actor_size, self.action_spec.movement_choices
+        )
+        self.bomb_head = nn.Linear(actor_size, self.action_spec.bomb_choices)
+        self.value_head = nn.Linear(critic_size, 1)
 
     def _build_entity_attention(self) -> None:
         spec = self.spec
@@ -177,12 +197,14 @@ class ActorCritic(nn.Module):
                 f"got {observations.shape[-1]}"
             )
         if self.spec.architecture == "mlp":
-            actor_hidden = self.trunk(observations)
-            critic_hidden = actor_hidden
+            actor_hidden = self.actor(observations)
+            critic_hidden = self.critic(observations)
         else:
             shared = self._encode_entities(observations)
             actor_hidden = self.actor(shared)
-            critic_hidden = self.critic(shared)
+            # PPO's occasionally large value errors must not rewrite the actor's
+            # entity representation and erase the DAgger policy.
+            critic_hidden = self.critic(shared.detach())
         return ActorCriticOutput(
             movement_logits=self.movement_head(actor_hidden),
             bomb_logits=self.bomb_head(actor_hidden),
@@ -224,17 +246,27 @@ class ActorCritic(nn.Module):
         return shared.reshape(*original_shape, shared.shape[-1])
 
     def evaluate_actions(
-        self, observations: torch.Tensor, actions: torch.Tensor
+        self,
+        observations: torch.Tensor,
+        actions: torch.Tensor,
+        *,
+        bomb_allowed: torch.Tensor | None = None,
     ) -> ActionEvaluation:
         if actions.shape[-1] != 2:
             raise ValueError("actions must have movement and bomb columns")
         output = self(observations)
         movement = Categorical(logits=output.movement_logits)
-        bomb = Categorical(logits=output.bomb_logits)
+        bomb_logits = _mask_bomb_logits(output.bomb_logits, bomb_allowed)
+        if bomb_allowed is not None and bool(
+            ((actions[..., 1] != 0) & ~bomb_allowed).any().item()
+        ):
+            raise ValueError("bomb actions must be masked when bombs are unavailable")
+        bomb = Categorical(logits=bomb_logits)
         return ActionEvaluation(
-            log_prob=movement.log_prob(actions[..., 0])
-            + bomb.log_prob(actions[..., 1]),
-            entropy=movement.entropy() + bomb.entropy(),
+            movement_log_prob=movement.log_prob(actions[..., 0]),
+            bomb_log_prob=bomb.log_prob(actions[..., 1]),
+            movement_entropy=movement.entropy(),
+            bomb_entropy=bomb.entropy(),
             value=output.value,
         )
 
@@ -244,6 +276,7 @@ class ActorCritic(nn.Module):
         observation: np.ndarray | Sequence[float] | torch.Tensor,
         *,
         deterministic: bool = False,
+        bomb_allowed: bool = True,
     ) -> ActionSample:
         device = next(self.parameters()).device
         tensor = torch.as_tensor(observation, dtype=torch.float32, device=device)
@@ -251,21 +284,42 @@ class ActorCritic(nn.Module):
             raise ValueError("act() expects one observation")
         output = self(tensor)
         movement_distribution = Categorical(logits=output.movement_logits)
-        bomb_distribution = Categorical(logits=output.bomb_logits)
+        bomb_logits = _mask_bomb_logits(
+            output.bomb_logits,
+            torch.tensor(bomb_allowed, dtype=torch.bool, device=device),
+        )
+        bomb_distribution = Categorical(logits=bomb_logits)
         if deterministic:
             movement = output.movement_logits.argmax()
-            bomb = output.bomb_logits.argmax()
+            bomb = bomb_logits.argmax()
         else:
             movement = movement_distribution.sample()
             bomb = bomb_distribution.sample()
-        log_prob = movement_distribution.log_prob(movement) + bomb_distribution.log_prob(
-            bomb
-        )
+        movement_log_prob = movement_distribution.log_prob(movement)
+        bomb_log_prob = bomb_distribution.log_prob(bomb)
         return ActionSample(
             action=ModelAction(movement=int(movement.item()), bomb=int(bomb.item())),
-            log_prob=float(log_prob.item()),
+            log_prob=float((movement_log_prob + bomb_log_prob).item()),
             value=float(output.value.item()),
+            movement_log_prob=float(movement_log_prob.item()),
+            bomb_log_prob=float(bomb_log_prob.item()),
         )
+
+
+def _mask_bomb_logits(
+    logits: torch.Tensor, bomb_allowed: torch.Tensor | None
+) -> torch.Tensor:
+    if bomb_allowed is None:
+        return logits
+    allowed = torch.as_tensor(bomb_allowed, dtype=torch.bool, device=logits.device)
+    if allowed.shape != logits.shape[:-1]:
+        raise ValueError("bomb_allowed must match the logits batch shape")
+    masked_bomb = torch.where(
+        allowed,
+        logits[..., 1],
+        torch.full_like(logits[..., 1], torch.finfo(logits.dtype).min),
+    )
+    return torch.stack((logits[..., 0], masked_bomb), dim=-1)
 
 
 def _mlp_layers(

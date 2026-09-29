@@ -29,17 +29,25 @@ class FixedLearner:
         self.action = action
 
     def act(
-        self, observation: np.ndarray, *, deterministic: bool = False
+        self,
+        observation: np.ndarray,
+        *,
+        deterministic: bool = False,
+        bomb_allowed: bool = True,
     ) -> ActionSample:
-        del observation, deterministic
+        del observation, deterministic, bomb_allowed
         return ActionSample(action=self.action, log_prob=0.0, value=0.0)
 
 
 class FailingLearner:
     def act(
-        self, observation: np.ndarray, *, deterministic: bool = False
+        self,
+        observation: np.ndarray,
+        *,
+        deterministic: bool = False,
+        bomb_allowed: bool = True,
     ) -> ActionSample:
-        del observation, deterministic
+        del observation, deterministic, bomb_allowed
         raise RuntimeError("learner failed")
 
 
@@ -153,7 +161,7 @@ class DaggerTests(unittest.TestCase):
                 DaggerSample(
                     features=features,
                     teacher_action=ModelAction(1, True),
-                    teacher_movement_probabilities=(1.0,) + (0.0,) * 16,
+                    teacher_safe_movements=(False, True) + (False,) * 15,
                     learner_action=ModelAction(2, False),
                     executed_action=ModelAction(1, True),
                     used_teacher=True,
@@ -185,9 +193,9 @@ class DaggerTests(unittest.TestCase):
         state["features"] = torch.zeros((1, 3), dtype=torch.float32)
         for name in ("teacher_actions", "learner_actions", "executed_actions"):
             state[name] = torch.tensor(((17, 0),), dtype=torch.int64)
-        state["teacher_movement_probabilities"] = torch.nn.functional.one_hot(
+        state["teacher_safe_movements"] = torch.nn.functional.one_hot(
             torch.tensor((0,)), num_classes=17
-        ).to(torch.float32)
+        ).to(torch.bool)
         for name in ("used_teacher", "terminated", "truncated"):
             state[name] = torch.zeros(1, dtype=torch.bool)
         state["rewards"] = torch.zeros(1, dtype=torch.float64)
@@ -305,6 +313,8 @@ class DaggerTests(unittest.TestCase):
         env = self.make_env(session)
         features, _ = env.reset()
         model = ActorCritic(ModelSpec(features.size, hidden_sizes=(8,)))
+        with torch.no_grad():
+            model.movement_head.bias[3] = 100.0
         optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
         callback_pause_states: list[bool] = []
 

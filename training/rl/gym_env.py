@@ -12,10 +12,9 @@ from gymnasium import spaces
 
 from auto_th10 import Action, TRAIN_PRESET, Observation, Th10Env
 
-from ..policy import BOMB_POWER_COST
 from ..shooting import shoot_action
 from .actions import ActionSpec, ModelAction, decode_action
-from .features import FeatureSpec, MemoryFeatureEncoder
+from .features import FeatureSpec, MemoryFeatureEncoder, bomb_is_available
 from .rewards import RewardBreakdown, RewardSpec, memory_reward
 
 
@@ -52,6 +51,8 @@ class MemoryGymEnv(gym.Env[np.ndarray, np.ndarray]):
         )
         self._observation: Observation | None = None
         self._frames_since_bomb: int | None = None
+        self._previous_movement: int | None = None
+        self._frames_since_movement_change = 0
         self._decisions = 0
         self._episode_done = False
 
@@ -67,6 +68,8 @@ class MemoryGymEnv(gym.Env[np.ndarray, np.ndarray]):
         observation = self.env.reset()
         self._observation = observation
         self._frames_since_bomb = None
+        self._previous_movement = None
+        self._frames_since_movement_change = 0
         self._decisions = 0
         self._episode_done = False
         return self._encode(observation), self._info({}, delta_frames=0)
@@ -83,7 +86,7 @@ class MemoryGymEnv(gym.Env[np.ndarray, np.ndarray]):
             raise ValueError(f"action {action!r} is outside {self.action_space}")
 
         model_action = ModelAction(movement=int(action[0]), bomb=int(action[1]))
-        bomb_available = self._observation.snapshot.power >= BOMB_POWER_COST
+        bomb_allowed = self.bomb_allowed
         shooting = shoot_action(self._observation.snapshot, self._decisions + 1)
         native_action = decode_action(model_action, shoot=bool(shooting))
         total = RewardBreakdown(0.0, 0.0, 0.0, 0.0, 0.0)
@@ -104,6 +107,7 @@ class MemoryGymEnv(gym.Env[np.ndarray, np.ndarray]):
                     transition.action,
                     frames=reward_frames,
                     spec=self.reward_spec,
+                    bomb_allowed=bomb_allowed,
                 ),
             )
             self._observation = transition.next_observation
@@ -113,9 +117,10 @@ class MemoryGymEnv(gym.Env[np.ndarray, np.ndarray]):
 
         self._decisions += 1
         self._advance_bomb_history(
-            bomb=bool(model_action.bomb) and bomb_available,
+            bomb=bool(model_action.bomb) and bomb_allowed,
             frames=delta_frames,
         )
+        self._advance_movement_history(model_action.movement, delta_frames)
         truncated = (
             not terminated
             and self.max_steps is not None
@@ -157,6 +162,7 @@ class MemoryGymEnv(gym.Env[np.ndarray, np.ndarray]):
         self._observation = observation
         delta_frames = self.env.frames - previous_frames
         self._advance_bomb_history(bomb=False, frames=delta_frames)
+        self._advance_movement_history(self._previous_movement, delta_frames)
         terminated = observation.snapshot.game_over
         total = RewardBreakdown(0.0, 0.0, 0.0, 0.0, 0.0)
         if delta_frames > 0 or observation.snapshot != previous.snapshot:
@@ -194,6 +200,7 @@ class MemoryGymEnv(gym.Env[np.ndarray, np.ndarray]):
         self._observation = observation
         delta_frames = self.env.frames - previous_frames
         self._advance_bomb_history(bomb=False, frames=delta_frames)
+        self._advance_movement_history(self._previous_movement, delta_frames)
         terminated = observation.snapshot.game_over
         total = RewardBreakdown(0.0, 0.0, 0.0, 0.0, 0.0)
         if delta_frames > 0 or observation.snapshot != previous.snapshot:
@@ -246,10 +253,22 @@ class MemoryGymEnv(gym.Env[np.ndarray, np.ndarray]):
         """Frames since the latest bomb requested with enough power, if any."""
         return self._frames_since_bomb
 
+    @property
+    def bomb_allowed(self) -> bool:
+        """Whether the current power and cooldown permit a bomb request."""
+        if self._observation is None:
+            raise RuntimeError("reset() must be called before reading bomb_allowed")
+        return bomb_is_available(
+            self._observation.snapshot.power, self._frames_since_bomb
+        )
+
     def _encode(self, observation: Observation) -> np.ndarray:
         return np.asarray(
             self.encoder.encode(
-                observation, frames_since_bomb=self._frames_since_bomb
+                observation,
+                frames_since_bomb=self._frames_since_bomb,
+                previous_movement=self._previous_movement,
+                frames_since_movement_change=self._frames_since_movement_change,
             ),
             dtype=np.float32,
         )
@@ -259,6 +278,17 @@ class MemoryGymEnv(gym.Env[np.ndarray, np.ndarray]):
             self._frames_since_bomb = max(0, frames - 1)
         elif self._frames_since_bomb is not None:
             self._frames_since_bomb += frames
+
+    def _advance_movement_history(
+        self, movement: int | None, frames: int
+    ) -> None:
+        if movement is None:
+            return
+        if movement == self._previous_movement:
+            self._frames_since_movement_change += frames
+        else:
+            self._previous_movement = movement
+            self._frames_since_movement_change = frames
 
     def _require_live_episode(self, operation: str) -> None:
         if self._observation is None:
@@ -283,6 +313,9 @@ class MemoryGymEnv(gym.Env[np.ndarray, np.ndarray]):
                 "frames": self.env.frames,
                 "delta_frames": delta_frames,
                 "frames_since_bomb": self._frames_since_bomb,
+                "bomb_allowed": self.bomb_allowed,
+                "previous_movement": self._previous_movement,
+                "frames_since_movement_change": self._frames_since_movement_change,
             }
         )
         return result

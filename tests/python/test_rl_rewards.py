@@ -20,6 +20,19 @@ class RewardSpecTests(unittest.TestCase):
 
 
 class MemoryRewardTests(unittest.TestCase):
+    def test_bomb_during_cooldown_is_invalid_even_with_enough_power(self) -> None:
+        snapshot = make_snapshot(power=20)
+
+        reward = memory_reward(
+            snapshot,
+            snapshot,
+            Action.BOMB,
+            frames=1,
+            bomb_allowed=False,
+        )
+
+        self.assertEqual(reward.invalid_bomb, -RewardSpec().invalid_bomb_penalty)
+
     def test_reward_terms_are_independently_visible(self) -> None:
         reward = memory_reward(
             make_snapshot(score=100, lives=3, power=0),

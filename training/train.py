@@ -88,6 +88,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="optional bomb-positive sampling fraction; natural sampling by default",
     )
     parser.add_argument("--bomb-positive-weight", type=_positive_float, default=4.0)
+    parser.add_argument(
+        "--safe-movement-coefficient", type=_nonnegative_float, default=0.25
+    )
     parser.add_argument("--ppo-epochs", type=_positive_int, default=10)
     parser.add_argument("--ppo-batch-size", type=_positive_int, default=256)
     parser.add_argument("--gamma", type=_probability, default=0.999)
@@ -95,7 +98,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--clip-ratio", type=_positive_float, default=0.2)
     parser.add_argument("--value-clip", type=_positive_float, default=0.2)
     parser.add_argument("--value-coefficient", type=_nonnegative_float, default=0.5)
-    parser.add_argument("--entropy-coefficient", type=_nonnegative_float, default=0.01)
+    parser.add_argument(
+        "--movement-entropy-coefficient", type=_nonnegative_float, default=0.001
+    )
+    parser.add_argument(
+        "--bomb-entropy-coefficient", type=_nonnegative_float, default=0.0
+    )
+    parser.add_argument(
+        "--ppo-imitation-coefficient", type=_nonnegative_float, default=0.1
+    )
+    parser.add_argument("--ppo-imitation-batch-size", type=_positive_int, default=256)
     parser.add_argument("--max-grad-norm", type=_positive_float, default=0.5)
     parser.add_argument("--target-kl", type=_positive_float, default=None)
     parser.add_argument("--seed", type=int, default=0)
@@ -332,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
                 update_steps=args.updates,
                 bomb_fraction=args.bomb_fraction,
                 bomb_positive_weight=args.bomb_positive_weight,
+                safe_movement_coefficient=args.safe_movement_coefficient,
                 rng=rng,
                 after_updates=finish_updates,
             )
@@ -373,6 +386,16 @@ def main(argv: list[str] | None = None) -> int:
         for _ in _remaining_iteration_range(ppo_completed, args.ppo_iterations):
             iteration += 1
             staged_snapshot: pathlib.Path | None = None
+            imitation_batch = (
+                buffer.sample(
+                    args.ppo_imitation_batch_size,
+                    bomb_fraction=args.bomb_fraction,
+                    rng=rng,
+                    device=next(model.parameters()).device,
+                )
+                if len(buffer)
+                else None
+            )
 
             def prepare_ppo_updates(
                 rollout: PpoRollout,
@@ -447,7 +470,12 @@ def main(argv: list[str] | None = None) -> int:
                 clip_ratio=args.clip_ratio,
                 value_clip=args.value_clip,
                 value_coefficient=args.value_coefficient,
-                entropy_coefficient=args.entropy_coefficient,
+                movement_entropy_coefficient=args.movement_entropy_coefficient,
+                bomb_entropy_coefficient=args.bomb_entropy_coefficient,
+                imitation_batch=imitation_batch,
+                imitation_coefficient=args.ppo_imitation_coefficient,
+                safe_movement_coefficient=args.safe_movement_coefficient,
+                bomb_positive_weight=args.bomb_positive_weight,
                 max_grad_norm=args.max_grad_norm,
                 target_kl=args.target_kl,
                 prepare_updates=prepare_ppo_updates,
@@ -528,6 +556,13 @@ def _log_update_metrics(
         iteration,
     )
     writer.add_scalar(
+        "loss/safe_movement",
+        statistics.fmean(
+            getattr(update, "safe_movement", math.nan) for update in updates
+        ),
+        iteration,
+    )
+    writer.add_scalar(
         "loss/bomb", statistics.fmean(update.bomb for update in updates), iteration
     )
     writer.add_scalar(
@@ -585,9 +620,9 @@ def _log_dagger_rollout_metrics(
         statistics.fmean(
             getattr(
                 sample,
-                "teacher_movement_probabilities",
+                "teacher_safe_movements",
                 tuple(
-                    1.0 if movement == sample.teacher_action.movement else 0.0
+                    movement == sample.teacher_action.movement
                     for movement in range(17)
                 ),
             )[sample.learner_action.movement]
@@ -641,12 +676,17 @@ def _log_ppo_update_metrics(
         "policy",
         "value",
         "entropy",
+        "movement_entropy",
+        "bomb_entropy",
+        "imitation",
         "approximate_kl",
         "clip_fraction",
     ):
         writer.add_scalar(
             f"ppo/{name}",
-            statistics.fmean(getattr(update, name) for update in updates),
+            statistics.fmean(
+                getattr(update, name, math.nan) for update in updates
+            ),
             iteration,
         )
 
@@ -666,6 +706,28 @@ def _log_ppo_rollout_metrics(
         iteration,
     )
     writer.add_scalar("ppo_rollout/terminated", int(rollout.terminated), iteration)
+    samples = rollout.samples
+    if not samples:
+        return
+    writer.add_scalar(
+        "ppo_rollout/bomb_request_rate",
+        statistics.fmean(bool(sample.action.bomb) for sample in samples),
+        iteration,
+    )
+    writer.add_scalar(
+        "ppo_rollout/bomb_allowed_rate",
+        statistics.fmean(sample.bomb_allowed for sample in samples),
+        iteration,
+    )
+    if len(samples) > 1:
+        writer.add_scalar(
+            "ppo_rollout/movement_switch_rate",
+            statistics.fmean(
+                left.action.movement != right.action.movement
+                for left, right in itertools.pairwise(samples)
+            ),
+            iteration,
+        )
 
 
 def _log_episode_metrics(
@@ -822,6 +884,7 @@ def _write_hyperparameters(writer: SummaryWriter, args: argparse.Namespace) -> N
         "beta_min": args.beta_min,
         "bomb_fraction": args.bomb_fraction,
         "bomb_positive_weight": args.bomb_positive_weight,
+        "safe_movement_coefficient": args.safe_movement_coefficient,
         "buffer_capacity": args.buffer_capacity,
         "checkpoint_dir": str(args.checkpoint_dir),
         "checkpoint_every": args.checkpoint_every,
@@ -839,7 +902,10 @@ def _write_hyperparameters(writer: SummaryWriter, args: argparse.Namespace) -> N
         "clip_ratio": args.clip_ratio,
         "value_clip": args.value_clip,
         "value_coefficient": args.value_coefficient,
-        "entropy_coefficient": args.entropy_coefficient,
+        "movement_entropy_coefficient": args.movement_entropy_coefficient,
+        "bomb_entropy_coefficient": args.bomb_entropy_coefficient,
+        "ppo_imitation_coefficient": args.ppo_imitation_coefficient,
+        "ppo_imitation_batch_size": args.ppo_imitation_batch_size,
         "max_grad_norm": args.max_grad_norm,
         "target_kl": args.target_kl,
         "seed": args.seed,
@@ -884,6 +950,7 @@ _TRAINING_CONFIG_KEYS = (
     "beta_min",
     "bomb_fraction",
     "bomb_positive_weight",
+    "safe_movement_coefficient",
     "ppo_epochs",
     "ppo_batch_size",
     "gamma",
@@ -891,7 +958,10 @@ _TRAINING_CONFIG_KEYS = (
     "clip_ratio",
     "value_clip",
     "value_coefficient",
-    "entropy_coefficient",
+    "movement_entropy_coefficient",
+    "bomb_entropy_coefficient",
+    "ppo_imitation_coefficient",
+    "ppo_imitation_batch_size",
     "max_grad_norm",
     "target_kl",
     "seed",
@@ -911,7 +981,7 @@ def _training_state(
     rng: random.Random,
 ) -> dict[str, object]:
     return {
-        "state_version": 2,
+        "state_version": 3,
         "phase": phase,
         "iteration": iteration,
         "dagger_completed": dagger_completed,
@@ -938,7 +1008,7 @@ def _restore_training_state(
         )
     if not isinstance(raw, Mapping):
         raise CheckpointError("training_state must be a mapping")
-    if raw.get("state_version") != 2:
+    if raw.get("state_version") != 3:
         raise CheckpointError("unsupported training state version")
     phase = raw.get("phase")
     if phase not in ("dagger", "ppo"):
@@ -1036,6 +1106,7 @@ def _validate_saved_config(config: Mapping[object, object]) -> None:
         "beta_decay": _probability,
         "beta_min": _probability,
         "bomb_positive_weight": _positive_float,
+        "safe_movement_coefficient": _nonnegative_float,
         "ppo_epochs": _positive_int,
         "ppo_batch_size": _positive_int,
         "gamma": _probability,
@@ -1043,7 +1114,10 @@ def _validate_saved_config(config: Mapping[object, object]) -> None:
         "clip_ratio": _positive_float,
         "value_clip": _positive_float,
         "value_coefficient": _nonnegative_float,
-        "entropy_coefficient": _nonnegative_float,
+        "movement_entropy_coefficient": _nonnegative_float,
+        "bomb_entropy_coefficient": _nonnegative_float,
+        "ppo_imitation_coefficient": _nonnegative_float,
+        "ppo_imitation_batch_size": _positive_int,
         "max_grad_norm": _positive_float,
     }
     try:

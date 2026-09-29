@@ -101,6 +101,64 @@ class ActorCriticTests(unittest.TestCase):
         self.assertEqual(sample.action.movement, 16)
         self.assertEqual(sample.action.bomb, 0)
 
+    def test_unavailable_bomb_is_masked_for_sampling_and_evaluation(self) -> None:
+        model = ActorCritic(ModelSpec(3, hidden_sizes=()))
+        with torch.no_grad():
+            model.bomb_head.weight.zero_()
+            model.bomb_head.bias.copy_(torch.tensor((-100.0, 100.0)))
+
+        sample = model.act((0.0, 0.0, 0.0), bomb_allowed=False)
+        evaluation = model.evaluate_actions(
+            torch.zeros((1, 3)),
+            torch.tensor(((0, 0),)),
+            bomb_allowed=torch.tensor((False,)),
+        )
+
+        self.assertEqual(sample.action.bomb, 0)
+        self.assertEqual(sample.bomb_log_prob, 0.0)
+        self.assertEqual(evaluation.bomb_entropy.item(), 0.0)
+
+    def test_value_loss_does_not_update_actor_representation(self) -> None:
+        model = ActorCritic(ModelSpec(3, hidden_sizes=(8,)))
+
+        model(torch.zeros((2, 3))).value.sum().backward()
+
+        self.assertTrue(
+            all(parameter.grad is None for parameter in model.actor.parameters())
+        )
+        self.assertTrue(
+            any(parameter.grad is not None for parameter in model.critic.parameters())
+        )
+
+    def test_entity_value_loss_does_not_rewrite_shared_encoder(self) -> None:
+        features = FeatureSpec(
+            max_enemies=0, max_bullets=1, max_lasers=0, max_resources=0
+        )
+        model = ActorCritic(
+            ModelSpec(
+                features.size,
+                hidden_sizes=(8,),
+                architecture="entity_attention",
+                global_size=features.global_size,
+                entity_layout=features.entity_layout,
+                entity_size=16,
+                attention_heads=4,
+                attention_queries=1,
+            )
+        )
+
+        model(torch.zeros((2, features.size))).value.sum().backward()
+
+        self.assertTrue(
+            all(
+                parameter.grad is None
+                for parameter in model.global_encoder.parameters()
+            )
+        )
+        self.assertTrue(
+            any(parameter.grad is not None for parameter in model.critic.parameters())
+        )
+
     def test_wrong_observation_or_action_shapes_are_rejected(self) -> None:
         model = ActorCritic(ModelSpec(5))
 

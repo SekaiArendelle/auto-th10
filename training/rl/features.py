@@ -16,8 +16,9 @@ from auto_th10 import EnemyBullet, EnemyLaser, Observation, Point, Rect, Snapsho
 
 from ..dodging import BOMB_COOLDOWN_FRAMES, laser_box
 from ..policy import BOMB_POWER_COST
+from .actions import MOVEMENT_ACTIONS
 
-FEATURE_SCHEMA_VERSION = 3
+FEATURE_SCHEMA_VERSION = 4
 
 HALF_WIDTH = 200.0
 FIELD_WIDTH = 400.0
@@ -115,7 +116,7 @@ class FeatureSpec:
 
     @property
     def global_size(self) -> int:
-        return len(_GlobalFeatures._fields)
+        return len(_GlobalFeatures._fields) + len(MOVEMENT_ACTIONS) + 1
 
     @property
     def enemy_size(self) -> int:
@@ -166,6 +167,8 @@ class MemoryFeatureEncoder:
         observation: Observation,
         *,
         frames_since_bomb: int | None = None,
+        previous_movement: int | None = None,
+        frames_since_movement_change: int = 0,
     ) -> tuple[float, ...]:
         """Return bounded scalars in deterministic relevance order."""
         source = observation.snapshot
@@ -176,7 +179,9 @@ class MemoryFeatureEncoder:
             player_y=_clip(2.0 * player.y / FIELD_HEIGHT - 1.0),
             score=_positive_squash(snapshot.score, SCORE_SCALE),
             power=_positive_squash(snapshot.power, POWER_SCALE),
-            bomb_available=1.0 if snapshot.power >= BOMB_POWER_COST else 0.0,
+            bomb_available=(
+                1.0 if bomb_is_available(snapshot.power, frames_since_bomb) else 0.0
+            ),
             lives=_clip(snapshot.lives / LIVES_SCALE),
             game_over=1.0 if snapshot.game_over else 0.0,
             frames_since_bomb=_bomb_history_feature(frames_since_bomb),
@@ -192,6 +197,8 @@ class MemoryFeatureEncoder:
             ),
         )
         features = list(globals_)
+        features.extend(_previous_movement_features(previous_movement))
+        features.append(_movement_history_feature(frames_since_movement_change))
         features.extend(
             _encode_entities(
                 snapshot.enemies,
@@ -415,3 +422,33 @@ def _bomb_history_feature(frames_since_bomb: int | None) -> float:
         raise ValueError("frames_since_bomb must not be negative")
     age = min(frames_since_bomb, BOMB_COOLDOWN_FRAMES)
     return 2.0 * age / BOMB_COOLDOWN_FRAMES - 1.0
+
+
+def bomb_is_available(power: int, frames_since_bomb: int | None) -> bool:
+    """Whether a bomb request can be accepted under power and cooldown rules."""
+    return power >= BOMB_POWER_COST and (
+        frames_since_bomb is None or frames_since_bomb >= BOMB_COOLDOWN_FRAMES
+    )
+
+
+def _previous_movement_features(previous_movement: int | None) -> tuple[float, ...]:
+    if previous_movement is None:
+        return (0.0,) * len(MOVEMENT_ACTIONS)
+    if (
+        isinstance(previous_movement, bool)
+        or not isinstance(previous_movement, int)
+        or not 0 <= previous_movement < len(MOVEMENT_ACTIONS)
+    ):
+        raise ValueError("previous_movement is outside the action vocabulary")
+    return tuple(
+        1.0 if movement == previous_movement else 0.0
+        for movement in range(len(MOVEMENT_ACTIONS))
+    )
+
+
+def _movement_history_feature(frames: int) -> float:
+    if isinstance(frames, bool) or not isinstance(frames, int):
+        raise TypeError("frames_since_movement_change must be an integer")
+    if frames < 0:
+        raise ValueError("frames_since_movement_change must not be negative")
+    return min(frames, 120) / 120.0

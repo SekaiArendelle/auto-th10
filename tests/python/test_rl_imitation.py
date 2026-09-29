@@ -55,19 +55,21 @@ class ImitationLossTests(unittest.TestCase):
                 self.model, self.observations, torch.zeros((6, 1), dtype=torch.long)
             )
 
-    def test_soft_movement_targets_accept_every_safe_action(self) -> None:
-        targets = torch.zeros((6, 17))
-        targets[:, 0] = 0.5
-        targets[:, 1] = 0.5
+    def test_safe_set_loss_accepts_every_safe_action(self) -> None:
+        targets = torch.zeros((6, 17), dtype=torch.bool)
+        targets[:, 0] = True
+        targets[:, 1] = True
+        targets.scatter_(1, self.labels[:, :1], True)
 
         losses = imitation_loss(
             self.model,
             self.observations,
             self.labels,
-            teacher_movement_probabilities=targets,
+            teacher_safe_movements=targets,
         )
 
         self.assertGreater(losses.movement.item(), 0.0)
+        self.assertGreater(losses.safe_movement.item(), 0.0)
 
 
 if __name__ == "__main__":

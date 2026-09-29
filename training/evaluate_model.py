@@ -136,7 +136,11 @@ def evaluate_episode(
         while not terminated and not truncated:
             annotation = teacher.annotate(env.raw_observation)
             teacher_action = annotation.action
-            model_action = learner.act(features, deterministic=True).action
+            model_action = learner.act(
+                features,
+                deterministic=True,
+                bomb_allowed=env.bomb_allowed,
+            ).action
             next_features, reward, terminated, truncated, info = env.step(
                 np.asarray(
                     (model_action.movement, int(model_action.bomb)),
@@ -151,7 +155,7 @@ def evaluate_episode(
                 model_action.movement == teacher_action.movement
             )
             safe_movement_matches += int(
-                annotation.movement_probabilities[model_action.movement] > 0.0
+                annotation.safe_movements[model_action.movement]
             )
             if model_action.bomb and teacher_action.bomb:
                 bomb_true_positives += 1

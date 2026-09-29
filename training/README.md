@@ -252,34 +252,34 @@ start finds that menu and leaves it from `Return to Game` itself.
 - `training/dataset.py` - the versioned JSON representation of a transition,
   including every field in both memory-backed observations.
 - `training/collect.py` - writes those transitions as JSONL rows under `runs/`.
-- `training/rl/features.py` - feature schema version 3: a bounded fixed-length
-  tuple made from the memory snapshot plus measured frames since the model last
-  bombed. It keeps larger configurable entity sets, ranks bullets by future
-  closest approach, adds explicit bomb availability and bullet-threat features,
-  and pads every entity type with validity masks. The teacher receives this same
-  bounded view instead of consulting information hidden from the model.
+- `training/rl/features.py` - feature schema version 4: a bounded fixed-length
+  tuple made from the memory snapshot, bomb history, and the previous movement
+  plus its hold age. It keeps larger configurable entity sets, ranks bullets by
+  future closest approach, adds explicit bomb availability and bullet-threat
+  features, and pads every entity type with validity masks. The teacher receives
+  this same bounded view instead of consulting information hidden from the model.
 - `training/rl/actions.py` - action schema version 1: 17 valid movement choices
   and a binary bomb choice. Shooting stays outside the learned action for now so
   combat can hold it and dialogue can pulse it without teaching the model that
   game-specific convention.
 - `training/rl/teacher.py` - the reusable DAgger annotation boundary. Its
   `EvasiveTeacher` projects `EvasivePolicy` decisions onto the model's movement
-  and bomb heads. Its preferred movement keeps half of the soft-label mass while
-  the other equally safe movements share the remainder. It advances cooldown
-  state from the learner action reported through
+  and bomb heads. Its preferred movement is the hard imitation label, while the
+  other horizon-safe movements form a weaker safe-set constraint. It advances
+  cooldown state from the learner action reported through
   `feedback()` rather than from advice the learner may have ignored.
 - `training/rl/model.py` - type-specific shared entity encoders followed by
   learned-query multi-head attention pooling. Global and pooled entity context
-  feed separate actor and critic MLPs; movement and bomb share the actor only.
-  Imitation trains the actor, while PPO subsequently trains the full network.
+  feeds the actor; the critic sees a detached copy, so value errors cannot erase
+  the shared DAgger representation. Movement and bomb share the actor only.
 - `training/rl/checkpoint.py` - atomic checkpoint writes and strict loading. A
   loader reconstructs all three specs from versioned metadata, verifies that the
   feature size and weight shapes agree, and returns the optimizer state without
   executing arbitrary checkpoint code. Current checkpoints also carry the
   DAgger aggregate, phase counters, beta, hyperparameters and Python/DAgger/Torch
   random states needed by `training.train --resume`.
-- `training/rl/imitation.py` - soft movement cross-entropy over every safe
-  teacher alternative plus ordinary bomb cross-entropy. DAgger uses natural
+- `training/rl/imitation.py` - hard cross-entropy for the teacher's preferred
+  movement, a weaker safe-set probability loss, and weighted bomb cross-entropy. DAgger uses natural
   sampling by default with only a modest positive bomb weight, and reports
   preferred-action, safe-action and bomb accuracy separately.
 - `training/rl/dagger.py` - bounded aggregation, beta-mixture rollouts and the
@@ -287,12 +287,13 @@ start finds that menu and leaves it from `Return to Game` itself.
   leaves the game paused; a collection failure stops the environment and releases
   held input.
 - `training/rl/ppo.py` - pure learner rollout collection, frame-discounted GAE,
-  advantage normalization and shuffled PPO epochs. The update uses clipped
-  policy and value objectives, entropy regularization, gradient clipping and an
-  optional target-KL stop.
+  advantage normalization and shuffled PPO epochs. Movement and bomb have
+  separate clipped ratios and entropy weights, and every PPO minibatch retains
+  a small DAgger anchor to limit policy forgetting.
 - `training/rl/rewards.py` - survival progress, deliberately small clipped score
   progress, and explicit penalties for a lost life and game over. A valid bomb
-  is free; requesting one below 20 power is heavily penalized. Every term remains
+  is free; requesting one without enough power or during cooldown is heavily
+  penalized. The policy masks that unavailable action during its own rollouts.
   visible in the step metadata so a run shows what the policy is optimizing.
 - `training/rl/gym_env.py` - the Gymnasium adapter. Its observation is the
   bounded feature vector, its `MultiDiscrete([17, 2])` action is movement plus
