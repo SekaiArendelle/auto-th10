@@ -113,7 +113,82 @@ Only the primary agent controls the game. Experimental controller processes
 share an exclusive lock, release held input on exit, and verify a paused or
 terminal state. A cleanup failure produces a failed exit and retains the lock
 for inspection. Loading-time cleanup must not mistake an old terminal or pause
-screen for a safe post-load state. Six no-game fake-session checks cover running,
-terminal, stalled clock, loading with an old terminal, loading with an old pause,
-and failed-cleanup lock retention. This protocol description does not claim a
-completed candidate comparison or any real-game improvement.
+screen for a safe post-load state. Eight no-game fake-session checks cover
+running, terminal, stalled clock, loading with an old terminal or pause, UNKNOWN
+before or after Escape, and failed-cleanup lock retention. UNKNOWN is never
+accepted as a verified safe scene. These checks exercise the local experiment
+controller, not a new production input backend.
+
+## Offline weight comparison and candidate selection
+
+Both buffer-only runs initialized from the frozen iteration-1184 model and used
+20 epochs, batch 512, learning rate `0.0001`, seed 1729, and two Torch threads.
+The aggregate contains 92,329 samples and 197 bomb positives. Its internal split
+is 71,887/20,442 samples with 155/42 bomb positives. The initializer had already
+seen this aggregate, so the suffix metrics are fitting diagnostics, not
+independent validation. Final suffix movement accuracy was 64.41%/64.29% for
+weights 4/16; bomb true positives were 22/42 and 23/42, with 54/74 predicted
+positives. The heavier weight did not establish a generalization improvement.
+
+Both runs imported pretrain source SHA-256
+`662248926a2d63f29af042486bbea19bb6c63f736d677c9e8e74b9d8e7bed14a`.
+Their later on-disk Git HEAD must not be used to claim they ran the final numeric
+protection changes. Each output passed checkpoint loading; the subsequent
+bounded-episode runs used pretrain source SHA-256
+`074e66b8076b1a1d213a23e2dd933b90ea80f168196a9ab8eabfd3b9e89277a3`,
+including the final finite-loss/model checks. The bounded runs initialized from
+the corresponding buffer candidate, optimized only episode 0 for three epochs
+with the same batch/lr/seed, and retained all 22,873 examples. Their single
+training episode has no internal held-out split.
+
+All five models were then evaluated on the reserved physical episode 1: 13,668
+samples, 13 teacher bomb positives and 13,655 negatives. No candidate optimized
+these samples. The common evaluation bomb weight was 4; raw-head predictions are
+reported without the deployment bomb-availability mask.
+
+| Model | Preferred movement accuracy | Bomb TP / teacher positives | Predicted bomb positives | Bomb false-positive rate |
+| --- | ---: | ---: | ---: | ---: |
+| Frozen baseline | 63.2792% | 1 / 13 | 105 | 0.7616% |
+| Buffer weight 4 | 67.5812% | 3 / 13 | 58 | 0.4028% |
+| Buffer weight 16 | 67.6105% | 2 / 13 | 82 | 0.5859% |
+| Bounded episode 0, weight 4 | 71.9783% | 0 / 13 | 7 | 0.0513% |
+| Bounded episode 0, weight 16 | 71.8393% | 2 / 13 | 41 | 0.2856% |
+
+`bounded-heldout-comparison.json` records full metrics, checkpoint hashes and the
+holdout fingerprint; `fit-bounded-weights-exit.json` records exit 0. Weight 16 is
+selected for the next online experiment: movement accuracy is within 0.14
+percentage points of bounded weight 4 while retaining two bomb true positives;
+weight 4 misses all thirteen. This is a limited selection rule over one episode,
+not evidence that 16 is an optimal weight or that the model plays better.
+`offline-selection.json` records the decision. The selected checkpoint is
+`runs/evolution-20261206/offline-bounded-w16/pretrained.pt`, SHA-256
+`dc797d7971499ba732b474c8e447634e785f7cc7ee336d5ff483bd56a916ba59`.
+It is evaluation-only; online work must initialize a new training state rather
+than resume a nonexistent optimizer or curriculum.
+
+## Completed controlled frozen baseline
+
+All three cases meet the fresh-title configuration and exact paused-clock-120
+checks above and end naturally in game over, without an episode step cap. Their
+exit markers are 0. `controlled-baseline-summary.json` verifies their accepted
+starts and frozen checkpoint hash before aggregating them.
+
+| Case | Score | Actual episode frames | Steps | Bomb requests | Observed life decreases / increases |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| controlled-baseline-1 | 366,775 | 6,258 | 6,182 | 3 | 3 / 0 |
+| controlled-baseline-2 | 664,596 | 10,294 | 10,238 | 4 | 3 / 0 |
+| controlled-baseline-3 | 396,965 | 5,990 | 5,957 | 3 | 3 / 0 |
+| Mean | 476,112 | 7,514 | | | |
+
+Median score is 396,965; median frames is 6,258. Combined teacher bomb confusion
+counts are TP 0, FN 12, FP 10. These compare requests on observed decision states,
+not distinct dangerous events or successful bomb activations. The old Continue
+baseline and failed loading calibration are excluded.
+
+One complete offline weight-16 pilot used the same protocol before online
+training: `controlled-offline-w16-1`, score 929,826, 15,570 frames, 15,530 steps,
+game over, six bomb requests, observed life decreases/increases 3/0, and exit 0.
+Its teacher bomb confusion is TP 1, FN 46, FP 5; ignored recommendations can recur
+on consecutive states, so FN is not a count of independent emergencies. One
+pilot is insufficient for the final three-game candidate comparison. Real online
+updates and the complete post-training comparison remain necessary.
