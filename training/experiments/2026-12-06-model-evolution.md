@@ -103,8 +103,11 @@ exposes an old clock. A failed loading calibration is excluded and retained as
 
 Every accepted model case uses deterministic actions, the same FeatureSpec and
 teacher, a complete episode without a step limit, and score-scaled evaluation
-reward. Raw game score and elapsed frames are primary outcomes. Runtime
-multi-frame step histograms, teacher confusion counts, and observed life-count
+reward. Raw game score and accumulated observed stage-counter deltas are primary
+outcomes. Across a stage-clock reset, the unsampled old-stage tail is unavailable;
+a zero new clock contributes a synthetic one frame. These totals are not exact
+physical elapsed frames. Runtime multi-frame step histograms, teacher confusion
+counts, and observed life-count
 changes are retained. Life-count changes are lower bounds on events, not exact
 death/extend counts. The first controlled case used the older field names
 `life_losses`/`life_gains`; they have this same observed-net-change definition.
@@ -173,7 +176,7 @@ checks above and end naturally in game over, without an episode step cap. Their
 exit markers are 0. `controlled-baseline-summary.json` verifies their accepted
 starts and frozen checkpoint hash before aggregating them.
 
-| Case | Score | Actual episode frames | Steps | Bomb requests | Observed life decreases / increases |
+| Case | Score | Observed counter frames | Steps | Bomb requests | Observed life decreases / increases |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | controlled-baseline-1 | 366,775 | 6,258 | 6,182 | 3 | 3 / 0 |
 | controlled-baseline-2 | 664,596 | 10,294 | 10,238 | 4 | 3 / 0 |
@@ -229,3 +232,79 @@ from the head-only artifacts. `provenance.json` binds the executed script,
 production sources, inputs, and outputs to their hashes. `holdout-results.json`
 contains full counts. The two full evaluation-only checkpoints and head/optimizer
 states remain local; the consumed exclusive output directory must not be rerun.
+
+## Failed online segment and audited continuation boundary
+
+The first real online run, `online-bounded-w16-v1`, failed while resuming after
+iteration 84. Its exit marker records code 1 and
+`NotInStage('the game left the stage while resuming')`; cleanup verified a pause
+at raw clock 40. This is a failed segment, not a completed 96-iteration run.
+`finish_updates()` prints the iteration and stages its checkpoint before resume
+verification and atomic publication, so the last printed number is insufficient
+as a recovery boundary.
+
+Actual checkpoint loading and restoration establish:
+
+| Artifact | DAgger iterations | PPO iterations | Adam steps per actor parameter | Status |
+| --- | ---: | ---: | ---: | --- |
+| v1 `latest.pt` | 83 | 0 | 1,328 | Published, approved resume source |
+| v1 `.latest.pt.pending` | 84 | 0 | 1,344 | Unpublished; retained but excluded |
+
+The published checkpoint SHA-256 is
+`ed719c187e7c7e3c2717f8b90f64179efdb86e83cf59459d18cb442a9657119c`.
+Its buffer retains the 22,873-row episode-0 seed and 83,889 online rows, for
+106,762 rows. The failed segment collected 1,024 additional rows for provisional
+iteration 84; both these rows and its optimizer update are rolled back by resuming
+from the published artifact. The original segment wrote no
+`protected-after.json`. Fresh audit observations instead compare the three
+protected checkpoint hashes with its retained `protected-before.json`; all match.
+
+The original exception did not capture its failing scene. A transient UNKNOWN
+loading scene is a supported possibility, not an established cause of that
+particular failure. Commit `686e183` makes the already-released resume tap poll
+through UNKNOWN or missing snapshots within a fixed loading deadline. Explicit
+MENU and Retry confirmation remain failures, stale UNKNOWN snapshots cannot
+prove success, and observed run-over pages latch terminal waiting even if their
+coarse scene is UNKNOWN. Errors now include scene, screen, counter, and snapshot
+context. The complete Python suite passes 599 tests after the independent review
+correction (`test-python-resume-loading-final.log`). No memory address or offset
+was added.
+
+The authoritative stopped-segment receipt is
+`online-resume-audit-v2/corrected-1/published-v1.json`, SHA-256
+`ca9bab3b14af5b70fa9d6f67c339787aee7255cf020fa0c48a3aef11790a472b`.
+An earlier receipt remains preserved and explicitly superseded. The corrected
+validator passed 40 no-game tests and independent read-only reviews; its
+`validation-summary.json` also binds the final validator and stronger terminal
+reprint checks. It verifies ordered one-to-one rollout boundaries, fixed paused
+and terminal counters, permitted curriculum corrections, all seed fields and
+retained buffer prefixes, individual Adam states, and restorable Python/DAgger
+and Torch RNG states. Torch validation uses an independent generator and leaves
+global RNG unchanged. Checkpoint provenance binds the old source bytes rather
+than requiring them to equal the repaired environment.
+
+Natural sampler replay for published iterations 1–83 uses each ledger-verified
+buffer length and matches the saved iteration-83 RNG. It identifies 198,801 online
+row draws, covering 63,223 distinct retained online rows; 20,666 retained online
+rows were never selected. This proves index selection, not that every online row
+was trained on or that floating-point gradients were independently reproduced.
+The provisional iteration-84 RNG is checked separately and excluded from this
+published sequence.
+
+Continuation uses `online-bounded-w16-v2` and the real `--resume` API, with no
+`--initialize` or `--demonstrations` reload. It restores model, Adam, buffer,
+curriculum, and RNG from published 83, then targets total iterations 84–96 in a
+new title-started Easy/Reimu-A game. These are two separate game segments. The
+wrapper binds the corrected receipt path and hash, archives its helper and
+production sources, and retains protected hashes even on failure. The existing
+curriculum gates are unchanged; a nominal PPO budget is not evidence that PPO
+ran. Final completion and candidate performance require the later final audit
+and three complete deterministic model-controlled cases.
+
+The fresh setup also exposed a pause-Quit confirmation missing from the earlier
+UI description. Selecting and reading back Quit cursor 1 opened `Really?` with
+`No` selected, leaving the game paused. Explicitly moving to `Yes` returned to
+the title. The failed preparation, retained-lock inspection, and successful
+recovery are preserved separately; no training artifact was overwritten.
+`docs/game-ui.md` records the measured path in commit `c549ed5`. The new setup's
+weapon image was visually verified before its numeric initial-state checks.
