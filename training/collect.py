@@ -8,6 +8,7 @@ without claiming its decisions are verified expert labels.
 
 import argparse
 from contextlib import ExitStack
+from dataclasses import asdict
 import hashlib
 import inspect
 import json
@@ -17,6 +18,7 @@ import time
 from auto_th10 import Settings, Th10Env
 
 from . import dataset
+from .collection import EvasiveCollectionPolicy, TEACHER_SEMANTICS_VERSION
 from .loop import Step, run_episodes
 from .policy import POLICIES
 
@@ -69,6 +71,8 @@ def main(argv: list[str] | None = None) -> int:
         DEFAULT_DIRECTORY / f"{time.strftime('%Y%m%d-%H%M%S')}-{args.policy}"
     )
     policy = POLICIES[args.policy]()
+    if args.policy == "evasive":
+        policy = EvasiveCollectionPolicy(policy)
     settings = Settings.for_episodes(args.episodes)
     written = 0
 
@@ -91,11 +95,14 @@ def main(argv: list[str] | None = None) -> int:
 
         def record(step: Step) -> None:
             nonlocal written
+            if isinstance(policy, EvasiveCollectionPolicy):
+                policy.feedback(step)
             write_row(dataset.to_row(step))
             written += 1
 
         results = run_episodes(
-            env, policy, args.episodes, max_steps=args.max_steps, on_step=record
+            env, policy, args.episodes, max_steps=args.max_steps, on_step=record,
+            on_episode=policy.on_episode if isinstance(policy, EvasiveCollectionPolicy) else None,
         )
 
     incomplete = [result.episode for result in results if result.ending != "game_over"]
@@ -106,22 +113,39 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _collection_metadata(args: argparse.Namespace, policy: object) -> dict[str, object]:
+    underlying = policy.teacher.policy if isinstance(policy, EvasiveCollectionPolicy) else policy
     parameters = {
-        name: getattr(policy, name, parameter.default)
-        for name, parameter in inspect.signature(type(policy)).parameters.items()
+        name: getattr(underlying, name, parameter.default)
+        for name, parameter in inspect.signature(type(underlying)).parameters.items()
         if parameter.default is not inspect.Parameter.empty
     }
-    digest = hashlib.sha256()
-    root = pathlib.Path(__file__).resolve().parent
-    for name in ("collect.py", "dataset.py", "loop.py", "policy.py", "dodging.py", "shooting.py"):
-        digest.update(name.encode("utf-8") + b"\0")
-        digest.update((root / name).read_bytes() + b"\0")
-    return {
+    sources = ("collect.py", "dataset.py", "loop.py", "policy.py", "dodging.py", "shooting.py")
+    metadata: dict[str, object] = {
         "episodes": args.episodes,
         "max_steps": args.max_steps,
         "policy_parameters": parameters,
-        "source_sha256": digest.hexdigest(),
     }
+    if isinstance(policy, EvasiveCollectionPolicy):
+        metadata.update({
+            "teacher": {
+                "name": "EvasiveTeacher",
+                "semantics_version": TEACHER_SEMANTICS_VERSION,
+            },
+            "feature_spec": asdict(policy.teacher.feature_spec),
+        })
+        sources += ("collection.py", "rl/teacher.py", "rl/features.py", "rl/actions.py")
+    digest = hashlib.sha256()
+    fingerprints = {}
+    root = pathlib.Path(__file__).resolve().parent
+    for name in sources:
+        source = (root / name).read_bytes()
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(source + b"\0")
+        fingerprints[name] = hashlib.sha256(source).hexdigest()
+    metadata["source_sha256"] = digest.hexdigest()
+    if isinstance(policy, EvasiveCollectionPolicy):
+        metadata["source_files_sha256"] = fingerprints
+    return metadata
 
 
 if __name__ == "__main__":

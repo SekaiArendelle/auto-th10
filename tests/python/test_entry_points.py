@@ -182,6 +182,132 @@ class CollectTests(unittest.TestCase):
             self.assertIn("incomplete episode(s): [0]", report.getvalue())
             self.assertEqual(list(root.glob("*.jsonl")), [])
 
+    def test_evasive_package_keeps_raw_snapshots_actual_feedback_and_teacher_metadata(self) -> None:
+        from dataclasses import asdict
+        import hashlib
+        import inspect
+
+        from training.collection import TEACHER_SEMANTICS_VERSION
+        from training.demonstrations import load_demonstrations_with_summary
+        from training.policy import EvasivePolicy
+        from training.rl.actions import encode_action
+        from training.rl.features import FeatureSpec
+        from training.rl.teacher import EvasiveTeacher
+        from training.trajectories import open_dataset, open_trajectory_text
+
+        snapshot = make_snapshot(
+            player=(0.0, 400.0), power=20,
+            enemies=tuple(make_enemy(float(index), 200.0) for index in range(17)),
+        )
+        terminal = replace(snapshot, score=123, lives=-1, game_over=True)
+        env = make_environment(FakeSession(snapshots=(snapshot, terminal), frame_step=4))
+        native_step = env.step
+        underlying = EvasivePolicy(horizon=7, bomb_cooldown_frames=5)
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "teacher"
+            with (
+                mock.patch.dict(collect.POLICIES, {"evasive": lambda: underlying}),
+                mock.patch.object(collect, "Th10Env", return_value=env),
+                mock.patch.object(env, "step", side_effect=lambda action: native_step(Action.LEFT)),
+                mock.patch.object(
+                    EvasiveTeacher, "feedback", autospec=True, side_effect=EvasiveTeacher.feedback,
+                ) as feedback,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(collect.main(["--dataset", str(output)]), 0)
+            info = open_dataset(output, expected_kind="memory")
+            self.assertEqual(info.manifest["producer"], {"kind": "script", "name": "evasive"})
+            metadata = info.manifest["metadata"]
+            self.assertEqual(metadata["episodes"], 1)
+            self.assertIsNone(metadata["max_steps"])
+            self.assertEqual(metadata["feature_spec"], asdict(FeatureSpec()))
+            self.assertEqual(metadata["policy_parameters"], {
+                name: getattr(underlying, name) for name in inspect.signature(EvasivePolicy).parameters
+            })
+            self.assertEqual(metadata["teacher"], {
+                "name": "EvasiveTeacher", "semantics_version": TEACHER_SEMANTICS_VERSION,
+            })
+            root = pathlib.Path(collect.__file__).resolve().parent
+            for name in ("collection.py", "rl/teacher.py", "rl/features.py", "rl/actions.py"):
+                self.assertEqual(
+                    metadata["source_files_sha256"][name],
+                    hashlib.sha256((root / name).read_bytes()).hexdigest(),
+                )
+            with open_trajectory_text(output, expected_kind="memory") as stream:
+                rows = [json.loads(line) for line in stream]
+            self.assertEqual(rows, [to_row(Step(
+                episode=0, index=0, observation=observe(snapshot), action=Action.LEFT,
+                reward=123.0, next_observation=observe(terminal), terminated=True, frames=4,
+            ))])
+            self.assertEqual(len(rows[0]["observation"]["enemies"]), 17)
+            self.assertEqual(len(rows[0]["next_observation"]["enemies"]), 17)
+            feedback.assert_called_once_with(mock.ANY, encode_action(Action.LEFT), frames=4)
+            buffer, summary = load_demonstrations_with_summary(
+                output, feature_spec=FeatureSpec(),
+            )
+            self.assertEqual(len(buffer), 1)
+            self.assertEqual(summary.completed_episodes, 1)
+            self.assertEqual(summary.incomplete_episodes, ())
+
+    def test_evasive_step_failure_does_not_feedback_an_unexecuted_decision(self) -> None:
+        from training.rl.teacher import EvasiveTeacher
+
+        env = make_environment(FakeSession(snapshots=(make_snapshot(),)))
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "failed.jsonl"
+            with (
+                mock.patch.object(collect, "Th10Env", return_value=env),
+                mock.patch.object(env, "step", side_effect=NotInStage("failed action")),
+                mock.patch.object(EvasiveTeacher, "feedback", autospec=True) as feedback,
+                self.assertRaisesRegex(NotInStage, "failed action"),
+            ):
+                collect.main(["--out", str(output)])
+            feedback.assert_not_called()
+            self.assertEqual(output.read_text(encoding="utf-8"), "")
+        self.assertTrue(env.session.closed)
+
+    def test_evasive_independent_episodes_reset_cooldown_and_dialogue_phase(self) -> None:
+        clear = make_snapshot(player=(0.0, 400.0), power=20)
+        dangerous = replace(clear, enemy_bullets=(make_bullet(0.0, 400.0),))
+        terminal = replace(clear, lives=-1, game_over=True)
+        # Decision snapshots have equal lives, so the old life-increase heuristic cannot
+        # substitute for the collector's explicit independent-episode reset.
+        episode = (clear, dangerous, clear, terminal)
+        env = make_environment(FakeSession(snapshots=episode + episode))
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "episodes.jsonl"
+            with (
+                mock.patch.object(collect, "Th10Env", return_value=env),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                collect.main(["--episodes", "2", "--out", str(output)])
+            rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([row["episode"] for row in rows], [0, 0, 0, 1, 1, 1])
+        self.assertEqual([bool(row["action"] & Action.BOMB) for row in rows], [False, True, False] * 2)
+        self.assertTrue(all(row["action"] & Action.SHOOT for row in rows))
+
+    def test_fixed_and_random_collection_keep_their_original_actions(self) -> None:
+        from training.policy import FixedPolicy, RandomPolicy
+
+        snapshot = make_snapshot()
+        for name, factory in (
+            ("fixed", lambda: FixedPolicy((Action.LEFT, Action.RIGHT), frames_per_action=1)),
+            ("random", lambda: RandomPolicy(seed=31)),
+        ):
+            with self.subTest(policy=name), tempfile.TemporaryDirectory() as directory:
+                baseline = factory()
+                expected = [int(baseline.decide(observe(snapshot))) for _ in range(4)]
+                env = make_environment(FakeSession(snapshots=(snapshot,)))
+                output = pathlib.Path(directory) / "baseline.jsonl"
+                with (
+                    mock.patch.dict(collect.POLICIES, {name: factory}),
+                    mock.patch.object(collect, "Th10Env", return_value=env),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    collect.main(["--policy", name, "--max-steps", "4", "--out", str(output)])
+                rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+                self.assertEqual([row["action"] for row in rows], expected)
+
     def test_explicit_dataset_records_complete_episode(self) -> None:
         from training.demonstrations import load_demonstrations_with_summary
         from training.rl.features import FeatureSpec

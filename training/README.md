@@ -223,6 +223,16 @@ pixi run python -m training.collect --policy evasive --episodes 3 --dataset data
 pixi run python -m training.pretrain --demonstrations data/trajectories/teacher-session-001 --epochs 20 --out runs/pretrained/teacher.pt
 ```
 
+For `--policy evasive`, collection uses the online `EvasiveTeacher` and its bounded
+`FeatureSpec` view for movement and bomb decisions. Only a successful game step
+advances teacher state, using the action actually executed and its elapsed frames;
+each independent episode resets that state. Shooting still uses the full snapshot
+and the existing dialogue pulse convention. Stored transitions retain both full
+raw snapshots. The manifest records the feature bounds, policy parameters, source
+fingerprints and collection semantics version. Older unbounded-policy recordings
+remain valid data with their original producer identity; they are not equivalent
+to these new bounded-teacher recordings.
+
 Without an output option, collection generates a dataset directory in the store.
 `--out FILE` retains the original exclusive JSONL mode. Existing schema-2 files can
 be packaged without opening the game:
@@ -370,6 +380,8 @@ that menu only from `Return to Game`.
   including every field in both memory-backed observations.
 - `training/collect.py` - writes reusable dataset packages under `data/trajectories/`,
   with `--out FILE` retaining exclusive bare JSONL output.
+- `training/collection.py` - adapts bounded online-teacher decisions to collection,
+  actual-step feedback, per-episode resets and full-snapshot shooting.
 - `training/trajectories.py` - versioned package manifests, gzip JSONL, integrity
   checks, explicit import and verification; no recursive dataset discovery.
 - `training/rl/features.py` - feature schema version 4: a bounded fixed-length
