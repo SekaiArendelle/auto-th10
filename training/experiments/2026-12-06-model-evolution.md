@@ -192,3 +192,40 @@ Its teacher bomb confusion is TP 1, FN 46, FP 5; ignored recommendations can rec
 on consecutive states, so FN is not a count of independent emergencies. One
 pilot is insufficient for the final three-game candidate comparison. Real online
 updates and the complete post-training comparison remain necessary.
+
+## Auxiliary frozen-actor bomb-head probe
+
+`runs/evolution-20261206/bomb-head-probe-v1` tests whether the selected offline
+actor already contains useful bomb information. The actor, encoders, movement
+head, critic, and all non-bomb buffers remain bitwise unchanged. Only separate
+copies of the actual `Linear(128, 2)` bomb head are optimized: 258 parameters,
+Adam learning rate `0.001`, batch 512, seed 1729, and 20 natural-distribution full
+passes. Weights 16 and 64 and the final epoch were fixed before holdout evaluation;
+there is no positive resampling or threshold search.
+
+The training set combines the frozen baseline's 92,329 buffered rows / 197
+positives with episode 0's 22,873 rows / 15 positives: 115,202 rows / 212 positives
+in total. Neither head trains on episode 1. Both final heads were saved before
+one comparison on the complete episode-1 holdout. The initial head reproduces
+the earlier reference exactly. These are unmasked raw-head argmax counts.
+
+| Head | TP | FN | FP | TN | Predicted positives | Precision | Recall | False-positive rate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial bounded weight 16 | 2 | 11 | 39 | 13,616 | 41 | 4.8780% | 15.3846% | 0.2856% |
+| Head-only weight 16, epoch 20 | 3 | 10 | 95 | 13,560 | 98 | 3.0612% | 23.0769% | 0.6957% |
+| Head-only weight 64, epoch 20 | 5 | 8 | 173 | 13,482 | 178 | 2.8090% | 38.4615% | 1.2669% |
+
+The heavier head gains three true positives and 134 false positives over the
+initializer. This tradeoff does not establish a better classifier or better
+play. The holdout has only 13 positives and has been used for earlier comparisons;
+it is not a historically untouched blind test. No game was controlled for this
+probe, and neither auxiliary head is substituted into the ongoing online run.
+Frozen movement weights also do not imply unchanged future gameplay when bomb
+actions differ.
+
+`verification.json` records finite values, optimizer states, every-row-once
+passes, bitwise frozen-state checks, strict checkpoint reloads, and reconstruction
+from the head-only artifacts. `provenance.json` binds the executed script,
+production sources, inputs, and outputs to their hashes. `holdout-results.json`
+contains full counts. The two full evaluation-only checkpoints and head/optimizer
+states remain local; the consumed exclusive output directory must not be rerun.
