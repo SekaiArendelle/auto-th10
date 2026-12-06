@@ -590,3 +590,33 @@ commands and final documentation. Together with the earlier fixed-training and
 `coverage-recheck-v1/independent-reviews-v1.json`. The audit performed no new
 training, inference, checkpoint load, comparison publication or game operation.
 `git diff --check` passed.
+
+## Teacher observability: confirmed reset mismatch, unproved label impact
+
+Independent read-only research `bg_mxca7xpi_3084d675` found a concrete mismatch
+between the teacher cooldown and encoded bomb history. `EvasivePolicy` treats
+any lives increase as a restarted run and clears its cooldown; the adapter and
+demonstration loader instead retain allowed-request age until an explicit
+trajectory reset. The existing seed has BOMB at step 15972 followed by lives
+0 to 1 at step 16012. Its already published frame histogram bounds the 41
+transitions by at most 206 observed frames, below the 240-frame cooldown. The
+next annotation can therefore clear only the teacher's state. The primary
+cross-checked those source paths and existing JSON windows without a new data
+scan or model execution.
+
+This is a state-representation gap, **not proof of erroneous stored positives
+or the cause of current FN**: all 65 audited positive labels satisfied encoded
+availability. Separately, coverage case1's zero requests leave bomb age None,
+so its 8 available teacher-positive misses cannot be attributed to deployment
+mask suppression. They still do not establish eight independent danger events.
+
+The full source/evidence review is retained at
+`post96-teacher-observability-v1/REPORT.md`, SHA-256
+`1ca700b8fa658d8bd33de6721d0eee2794f0b1f34e0f54e6e7e6a97a668d5f41`.
+It distinguishes raw from masked predictions, teacher-best-movement bomb labels from learner-action risk,
+seed action copies from historical online predictions, and teacher-controlled
+states from ignored-bomb learner continuations. It found no general label
+one-step shift or verified hidden future input; possible clipping/latency
+limitations remain unproved. A minimal explicit-episode-reset correction is
+being scoped separately. No source, dataset, label, model, threshold or gate is
+changed by this research, and it does not modify the fixed sampling experiment.
