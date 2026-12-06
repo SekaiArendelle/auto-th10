@@ -17,11 +17,16 @@ tests/              C and Python tests
 Requires Windows and [Pixi](https://pixi.sh/). Pixi provides the compiler,
 CMake, Ninja, and Python; the default toolchain is MinGW-w64 GCC.
 
-Build and test:
+Run all automated tests (includes the debug build):
+
+```powershell
+pixi run test
+```
+
+To build only the debug binaries:
 
 ```powershell
 pixi run build
-pixi run test
 ```
 
 Pixi installs the Python package as an editable PyPI path dependency. Python
@@ -37,14 +42,20 @@ pixi run build-release
 
 `th10ctl` is a small command line driver that talks to a running game through
 the same C API, without going through the Python extension. It is built by
-default (`-DAUTO_TH10_BUILD_TOOLS=OFF` skips it).
+default (`-DAUTO_TH10_BUILD_TOOLS=OFF` skips it). Run `pixi run build` first;
+`pixi run ctl ...` is a shortcut for `build/dev/th10ctl.exe ...`.
 
+Read [docs/game-ui.md](./docs/game-ui.md) before driving menus or endings.
 One-shot commands attach, act, and detach:
 
 ```powershell
 .\build\dev\th10ctl.exe snapshot              # attach, print one snapshot, detach
 .\build\dev\th10ctl.exe -j snapshot           # the same snapshot as JSON on stdout
 .\build\dev\th10ctl.exe -v snapshot           # list every enemy, bullet, and laser
+.\build\dev\th10ctl.exe state                 # menu / playing / paused / game over
+.\build\dev\th10ctl.exe screen                # screen kind and cursor
+.\build\dev\th10ctl.exe screen 90             # highlight 終 in name entry; no key press
+.\build\dev\th10ctl.exe frames                # stage frame counter; freezes while paused
 .\build\dev\th10ctl.exe shot shot.bmp         # capture the game window into a BMP file
 .\build\dev\th10ctl.exe hold "shoot focus" 500  # press for 500 ms, then release
 .\build\dev\th10ctl.exe windows               # list candidate windows when attach fails
@@ -69,7 +80,7 @@ Holding an action down is therefore one command:
 .\build\dev\th10ctl.exe watch 100 20            # 20 snapshots, 100 ms apart
 ```
 
-`hold` uses the opt-in background-input bridge. It does not foreground the game
+`hold` selects the background-input bridge by default. It does not foreground the game
 or send keys to the desktop: the bridge replaces the action word after the game
 has combined DirectInput and joystick state, before the original held/pressed/
 released and movement logic runs. Each update carries a 120-frame lease, so a
@@ -81,9 +92,10 @@ the running process. The verified set is the original `th10.exe` 1.00a plus the
 instead of guessed from its filename or eight matching bytes.
 
 The optional `--input-backend foreground` compatibility path gives the game
-focus and sends virtual keys to the desktop. It can therefore interfere with
-other keyboard use and is never selected as an automatic fallback when the
-background bridge rejects an executable.
+focus and sends virtual keys to the desktop. `th10_focus` handles keyboard focus
+and suppresses IME handling that can swallow `Z`/`X` on this path. Foreground
+input can interfere with other keyboard use and is never selected as an
+automatic fallback when the background bridge rejects an executable.
 
 Verified background-input executables:
 
@@ -105,6 +117,12 @@ and only runs until interrupted when given an explicit `0`.
 
 Errors go to stderr and results to stdout, so `-j` output can be piped into
 other tools.
+
+## Training and Evaluation
+
+See [training/README.md — Running the agent](./training/README.md#running-the-agent)
+for entry points, a short smoke run, TensorBoard, checkpoints, and resuming training.
+These commands require a verified game executable already running in a stage entered by hand.
 
 ## Game Files
 

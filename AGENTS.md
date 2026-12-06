@@ -1,24 +1,21 @@
 # AGENTS.md — Developer Guide for `auto-th10`
 
-This file is the entry point for AI coding agents. It contains the development
-workflow, build/format/test commands, and coding conventions. Human-facing
-project documentation lives in [README.md](./README.md); the design notes for the
-agent layer live in [training/README.md](./training/README.md).
+Workflow, tooling, tests, and coding conventions for AI agents. Human-facing documentation is in
+[README.md](./README.md); agent-layer design notes are in [training/README.md](./training/README.md).
 
 ## Mandatory rules
 
-- **Do NOT run git write operations without explicit human instruction.** An agent must not run `git add`,
-  `git commit`, `git push`, open a **Pull Request**, open an **Issue**, or perform any other write operation to the
-  repository or remote unless the human explicitly asks for it. When a change is ready, leave it in the working tree
-  and report what changed.
-- **After changing code, build and run the tests** (commands below). Do not declare a change done on inspection alone.
-- **Keep the work focused.** Touch only what the request needs. Do not reformat or reorganize anything beyond the lines
-  your change touches (see [Formatting](#formatting)).
-- **Stop and report when the request appears misguided.** If the agent believes the user's prompt is based on a false
-  premise, points in the wrong direction, or would lead to an incorrect change, it must stop, explain the problem with
-  concrete evidence (file paths, code excerpts, command output), and propose the corrected direction — rather than
-  silently complying or silently "fixing" the intent. Do not use this rule to avoid difficult tasks: when the direction
-  is sound and only the approach is unclear, proceed or ask a focused question instead.
+- **Git writes require explicit human instruction.** Do not stage, commit, push, open PRs/issues, or perform other
+  repository/remote write operations without it.
+- **The git index is human-owned shared state.** Leave unexpected staged changes untouched; mention them in the final
+  report without treating their presence alone as a blocker.
+- **After code changes, run the affected build and tests** (see [Build and test](#build-and-test)). Do not declare a
+  change verified on inspection alone.
+- **Keep changes focused.** Touch only what the request needs; do not reformat or reorganize unrelated code
+  (see [Formatting](#formatting)).
+- **Stop and report misguided requests.** For false premises, wrong directions, or incorrect changes, give concrete
+  evidence (paths, code, tests) and propose a correction. Do not silently comply or reinterpret the request. If only
+  the approach is unclear, proceed or ask a focused question.
 - **Never invent memory addresses or offsets.** Every address in `src/internal.h` and every offset in `src/snapshot.c`
   was verified against a running `th10.exe` 1.00a. New ones have to be verified the same way and their comment has to
   say how, or how they were found (see [C conventions](#c-conventions)).
@@ -38,7 +35,7 @@ CPython extension over it, and an agent/training layer in Python.
 | `docs/game-ui.md` | The game's menus and endings, screen by screen — read it before driving the UI |
 | `tests/c/test_c_api.c` | C test (ctest target `c_api`) |
 | `tests/python/` | `unittest` suites, with the shared fakes in `fakes.py` |
-| `training/` | Agent layer: `policy.py`, `loop.py`, the `evaluate`/`collect` entry points (`train.py` is still a stub), and the design notes in `README.md` |
+| `training/` | Scripted policies, data collection, DAgger/PPO training, and model evaluation — see [training/README.md](./training/README.md) |
 | `CMakeLists.txt`, `CMakePresets.json` | Build description and `dev`/`release` presets |
 | `pixi.toml` | Toolchain and task definitions |
 
@@ -49,7 +46,7 @@ added to it (`README.md`). Tests never need the game to be running; only manual 
 
 The toolchain comes from [Pixi](https://pixi.sh/) — do not install a compiler, CMake, or Python separately:
 
-- MinGW-w64 GCC (`gcc_win-64`, GCC 16 at the time of writing)
+- MinGW-w64 GCC (`gcc_win-64`)
 - CMake and Ninja
 - Python 3.14 with `scikit-build-core`
 
@@ -63,14 +60,11 @@ Pixi environment either; see [Formatting](#formatting) for the optional formatti
    work goes in `src/`, brand-new C behavior is exposed through `include/auto_th10/auto_th10.h`, and anything that is
    just plumbing belongs in `python/auto_th10/`.
 2. **Code** – Follow [Coding conventions](#coding-conventions) below, and match the style of the file you edit.
-3. **Test** – Run `pixi run test-c` for C changes, `pixi run test-python` for ordinary Python changes, and
-   `pixi run test-training` for RL/Gym changes. Run `pixi run test` for all three suites. Build first with
-   `pixi run build` when working on C code or the debug command-line tools.
-4. **Review** – After a substantive code change, ask a subagent to perform the
-   [independent read-only review](#independent-read-only-review) when subagents are available. Validate its findings,
-   fix confirmed issues, and rerun the affected checks.
-5. **Submit** – Do NOT run any git write operation or open a PR/Issue. Leave the change in the working tree and report
-   what was changed and how it was verified.
+3. **Test** – Run the affected checks in [Build and test](#build-and-test); build debug command-line tools before using
+   them.
+4. **Review** – For substantive code changes, follow [Independent read-only review](#independent-read-only-review).
+5. **Report** – Follow the git-write restriction above; leave changes in the working tree and report what changed and
+   how it was verified.
 
 ## Commit messages
 
@@ -83,33 +77,28 @@ Used in this repository:
 - Scopes: the area touched — `state`, `snapshot`, `memory`, `input`, `capture`, `cli`, `python`.
 - Trailers: `Assisted-by: <model name> [<version>]` when material was produced by a model, `Closes #123` for issues.
 
-A commit body in this repository explains the problem, why the obvious alternative does not work, and how the change
-was verified. Write it that way, but remember the mandatory rule above: never run a git write operation unless the
-human asked for it.
+Explain the problem, rationale, and verification in the commit body; discuss alternatives or tradeoffs when relevant.
 
 ## Independent read-only review
 
-After completing and testing a substantive code change, the implementing agent must ask a subagent to independently
-review the change when subagents are available. Substantive changes include behavior changes, memory reading and
-address/offset work, public C API changes, the CPython binding, input injection, and non-trivial refactoring.
-Documentation-only, comment-only, and obviously mechanical changes do not require a subagent review.
+After implementing and testing substantive code changes, request an independent subagent review when available. This
+covers behavior, memory addresses/offsets, public C APIs, the CPython binding, input injection, and non-trivial
+refactoring. Documentation-only, comment-only, and obviously mechanical changes are exempt.
 
 The reviewing subagent must:
 
-- Act only as a read-only reviewer: do not edit files or run git write operations.
-- Review the original request, applicable repository instructions, and the exact files or diff changed by the
-  implementing agent. Do not attribute unrelated user changes in the working tree to the implementing agent.
-- Independently look for correctness defects, regressions, missing edge cases, and inadequate tests rather than
-  assuming the implementation or its rationale is correct. In this project, pay particular attention to struct offsets
-  and strides, pointer lifetimes vs. `th10_snapshot_clear`/`th10_snapshot_destroy`, handle leaks across the
-  `th10_open`/`th10_close` paths, and error propagation from the C API into the Python exceptions.
-- Report only actionable findings, each with severity, location, reasoning, and a triggering example when practical. If
-  no issues are found, explicitly say so and summarize the areas examined.
+- Stay read-only: no file edits or git writes.
+- Read the request, applicable instructions, and exact changes; do not attribute unrelated user edits to the primary
+  agent.
+- Independently check correctness, regressions, edge cases, and test gaps. Pay particular attention to struct offsets
+  and strides, pointer lifetimes across `th10_snapshot_clear`/`th10_snapshot_destroy`, handle leaks across
+  `th10_open`/`th10_close`, and C error propagation into Python exceptions.
+- Report actionable findings with severity, location, reasoning, and a triggering example where practical. If none,
+  say so and summarize the areas examined.
 
-The implementing agent remains responsible for the final result. It must validate each finding against the code, fix
-confirmed issues rather than applying suggestions mechanically, and rerun the affected checks after any fix. Normally
-one review pass is sufficient; request another only when fixes address high-severity findings or materially change the
-design. A subagent review supplements, but does not replace, the required automated checks.
+The primary agent must validate findings, fix confirmed issues, and rerun affected checks. One review pass normally
+suffices; repeat only for high-severity fixes or material design changes. Review does not replace automated checks.
+The primary agent remains responsible for the final result, including delegated work.
 
 ## Quick commands (run from repository root)
 
@@ -118,9 +107,14 @@ design. A subagent review supplements, but does not replace, the required automa
 ```powershell
 pixi run build            # configure (--fresh) + debug build into build/dev
 pixi run test-c           # build, then ctest --preset dev
-pixi run test-python      # rebuild the editable extension on import, then unittest discover
+pixi run test-python      # all Python tests, including RL/Gym; rebuilds extension on import
+pixi run test-training    # test_rl_*.py subset for focused RL/Gym iteration
 pixi run test             # test-c, test-python, and test-training
 ```
+
+Use `test-c` for C changes, `test-python` for Python changes, and `test-training` for focused RL/Gym checks.
+`test-c` includes the debug build; no separate `build` is needed. `test` runs all configured tasks, so its RL/Gym tests
+currently run through both `test-python` and `test-training`.
 
 Release build on its own:
 
@@ -170,89 +164,54 @@ git-clang-format -f --diff      # print that change instead of writing it
 
 ### Manual testing against a running game
 
-The game has to be running, and it has to be the legally obtained one
-([README.md § Game Files](./README.md#game-files)). `th10ctl` drives it through the same C API the Python layer uses:
+Read [docs/game-ui.md](./docs/game-ui.md) before driving the UI. Build with `pixi run build`, then use
+`pixi run ctl snapshot` to inspect a legally obtained running game. CLI commands and input-backend details are in
+[README.md — Manual Testing](./README.md#manual-testing).
 
-```powershell
-.\build\dev\th10ctl.exe snapshot            # attach, print one snapshot, detach
-.\build\dev\th10ctl.exe -j snapshot         # the same, as JSON on stdout
-.\build\dev\th10ctl.exe state               # menu / playing / paused / game over
-.\build\dev\th10ctl.exe screen              # which screen is it, and where its cursor is
-.\build\dev\th10ctl.exe screen 90           # move that cursor (no key press, no focus)
-.\build\dev\th10ctl.exe frames              # the stage frame counter: moves while playing
-.\build\dev\th10ctl.exe shot shot.bmp       # capture the window, works in the background
-.\build\dev\th10ctl.exe hold "shoot focus" 500
-.\build\dev\th10ctl.exe windows             # candidate windows when attach fails
-```
-
-Keys only reach a DirectInput game while its window owns the focus, and a Chinese IME on the game's thread swallows
-`Z`/`X` — `th10_focus` (used by `hold` and `watch`) handles both. Results go to stdout, failures to stderr.
+`th10ctl hold` defaults to the background-input bridge, which `Th10Env` also enables. The bridge verifies the
+executable hash and patch-site bytes; incompatible builds are refused without automatic foreground fallback. The
+explicit foreground path uses `th10_focus` for keyboard focus and IME handling.
 
 ### Training and model evaluation
 
-Training and evaluation are manual operations against a running game, not automated tests. Start TH10 1.00a and enter
-a live stage by hand before running either command. Use a short smoke run before committing to a long training session:
+Training and evaluation require a running game with a stage entered by hand. Entry points, smoke-run commands,
+checkpoint/resume details, and evaluation limits are in
+[training/README.md — Running the agent](./training/README.md#running-the-agent).
 
-```powershell
-pixi run python -m training.train --dagger-iterations 2 --ppo-iterations 2 --horizon 256 --updates 4 --batch-size 128 --ppo-epochs 2 --ppo-batch-size 128 --checkpoint-dir runs/smoke
-pixi run python -m training.evaluate_model --checkpoint runs/smoke/latest.pt --max-steps 2000
-```
-
-The ordinary longer-running training command runs 100 DAgger iterations, then PPO until interrupted, and writes
-`runs/policy/latest.pt` after every iteration:
-
-```powershell
-pixi run python -m training.train
-pixi run python -m training.evaluate_model --checkpoint runs/policy/latest.pt
-```
-
-DAgger and PPO update and stage the checkpoint while paused, verify the resume boundary, then publish the finalized
-checkpoint for that rollout. An exception during an update deliberately
-leaves the game paused; resume it manually with `Z` after dealing with the failure. Checkpoint loading supports evaluation;
-resume complete training state with `training.train --resume --checkpoint-dir runs/policy`. Version-1 checkpoints are
-evaluation-only. `evaluate_model --max-steps` is a single-episode diagnostic and cannot be combined with
-`--episodes` greater than one.
+DAgger/PPO updates and checkpoint staging run while paused; checkpoints are published only after verifying the resume
+boundary. A failed update leaves the game paused and releases held input.
 
 ## Coding conventions
 
 General:
 
-- Keep changes focused and minimal.
 - Follow the existing style and structure of the module you touch.
+- Keep related declarations, helpers, fixtures, and assertions together; reorder only for dependencies or clearer
+  structure.
+- **Deduplicate shared knowledge, not matching text.** Extract only when a clear name and contract justify coupling
+  the call sites. Keep copies if the abstraction needs extra flags or parameters just to accommodate them; reconsider
+  at a third instance or when all copies need the same change.
 - Preserve current behavior unless the change intentionally updates it.
 - Add or update tests when behavior changes. Extend the existing suites rather than adding a new framework.
 
 ### Lifetimes
 
-A resource has one owner, and its owner is the object that built it. These rules are the same in both layers; what
-differs is only how each language lets them be written down.
+A resource has one owner, which constructs and releases it.
 
-- **Who builds it closes it.** A class that drives a session, a process handle or a stage clock builds that thing itself
-  and releases it in its own destructor (`th10_close`, `Th10Env.close`, `tp_dealloc`); nothing takes a built one as an
-  argument. Injection is how a class ends up with two owners, and a construction-time flag saying which kind it got
-  (`_owns_session`) is a branch a reader has to remember before they can predict what `close()` does. A test that needs
-  a stand-in patches the constructor the class actually calls — `tests/python/fakes.py` has `make_environment()` for
-  that — rather than making the production signature carry a test seam.
-- **Handing over is moving, not sharing.** Taking a resource out of one owner and into another means the old name stops
-  existing. In C that is an assignment plus a `NULL`, and it belongs to whoever moves it: `th10_close()` only ever
-  receives the value, so it cannot clear the caller's variable. What it does free is the session itself, which is why
-  the pointer is dead the moment it returns and closing it twice is undefined behaviour — the same rule `free()`
-  follows. A caller that cannot tell whether it still holds one keeps its own `NULL` for that, as `th10ctl`'s
-  `g_session` does.
-- **Destruction takes exactly what the object holds.** `th10_close()` is called once and does not write `NULL` back
-  through a `th10_session **`; `th10_snapshot_destroy()` is safe to repeat only because the struct it empties is the
-  caller's own storage and stays alive. Neither guesses whether the caller still has a name for the resource, because
-  that is not a question destruction can answer. There is deliberately no `th10_move_session()`: nothing in the tree
-  moves a session between owners, and the whole operation is two lines.
-- **In Python, `close()` is idempotent and reuse raises.** An owner cannot assume the caller closes at the right
-  moment, because a Python object may outlive the statement that finished with it: `Session.close()` and
-  `Th10Env.close()` return early when already closed, and using one afterwards raises `SessionClosedError` or a clear
-  `RuntimeError` instead of reading freed state (`ensure_open` in `_native.c`). That is the same ownership model, not
-  a looser one — the reference that closed it is the only one that ever held it.
-- **A side effect is released on every path out, and where it was caused.** Input the environment injected is the
-  environment's effect on the game, so `step()`, `stop()` and `close()` release it, exception paths included, and
-  `restart.tap()` pairs its release with its press so an interrupt inside the hold cannot leave a key down. A caller
-  further up cannot know a press was sent, so it cannot be the one to clear it.
+- **Owners construct their resources.** An owner builds its session, process handle, or stage clock and releases it
+  through `th10_close`, `Th10Env.close`, or `tp_dealloc`. Do not inject prebuilt owned resources or add `_owns_session`
+  flags. Tests patch the constructor the owner calls; see `make_environment()` in `tests/python/fakes.py`.
+- **Ownership transfer invalidates the old holder.** In C, assign the pointer to the new holder and set the old one to
+  `NULL` at the transfer site. Callers track their own pointer state, as `th10ctl` does with `g_session`.
+- **C destruction follows the storage lifetime.** Call `th10_close()` once: it frees the session, and the pointer is
+  invalid afterward. It does not clear the caller's variable. `th10_snapshot_destroy()` may be repeated because it
+  empties the caller's struct without freeing that struct. No session-move helper is needed.
+- **Python `close()` is idempotent; reuse raises.** `Session.close()` and `Th10Env.close()` return early when already
+  closed. Other operations on a closed owner raise `SessionClosedError` or a clear `RuntimeError`; the binding checks
+  this through `ensure_open` in `_native.c`.
+- **Release input where it was injected, on every exit path.** `step()`, `stop()`, and `close()` release held input,
+  including on exceptions. `restart.tap()` pairs release with press so an interrupt during the hold cannot leave a
+  key down.
 
 ### C conventions
 
@@ -288,8 +247,8 @@ warning-free.
 - **Declare variables at the top of the block** and initialize them there, as the existing functions do.
 - **Do not grow the public API for a single caller.** A helper that only one module needs stays `static` there; the
   public header carries what both `th10ctl` and the Python binding use.
-- **`python/auto_th10/_native.c` includes only `auto_th10/auto_th10.h`.** It must not include `src/internal.h`: the
-  binding is a consumer of the public API, and reaching into the internals would make the two-layer split pointless.
+- **Of project headers, `python/auto_th10/_native.c` includes only `auto_th10/auto_th10.h`.** The binding consumes the
+  public API and must not include `src/internal.h`.
 - **Release memory on every path.** The snapshot arrays are owned by the caller of `th10_snapshot_init` /
   `th10_snapshot_clear` / `th10_snapshot_destroy`; the extension keeps one snapshot object alive per session. New
   allocations in `_native.c` need matching cleanup in `tp_dealloc` and in every error branch.

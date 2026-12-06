@@ -208,15 +208,23 @@ themselves: how a bullet's own velocity maps onto the frames the walk counts in
 (`BULLET_LEAD`), and what a laser's fields mean, which `laser_box()` copies box
 for box from the reference.
 
-## Where it stands
+## Running the agent
 
-Both entry points expect a game that is already in a stage:
+These entry points require a [verified TH10 executable](../README.md#manual-testing)
+already running in a live stage entered by hand. They use the background-input bridge:
 
 ```powershell
 pixi run python -m training.evaluate --episodes 3 --policy evasive
 pixi run python -m training.collect --out runs/first.jsonl
 pixi run python -m training.train
 pixi run python -m training.evaluate_model --checkpoint runs/policy/latest.pt
+```
+
+Use a short smoke run before a longer training session, with an unused checkpoint directory:
+
+```powershell
+pixi run python -m training.train --dagger-iterations 2 --ppo-iterations 2 --horizon 256 --updates 4 --batch-size 128 --ppo-epochs 2 --ppo-batch-size 128 --checkpoint-dir runs/smoke
+pixi run python -m training.evaluate_model --checkpoint runs/smoke/latest.pt --max-steps 2000
 ```
 
 Training writes a separate timestamped TensorBoard run below
@@ -236,12 +244,15 @@ quick checks.
 `--dagger-iterations` defaults to 100. After those finite supervised iterations,
 `--ppo-iterations` defaults to `inf`: reinforcement learning then ends only when
 the game refuses to play (`NotInStage`) or at Ctrl+C. Pass
-`--ppo-iterations 0` for a DAgger-only run. An interrupt names both the phase and
-iteration where it stopped.
+`--ppo-iterations 0` for a DAgger-only run. Each completed iteration publishes
+`runs/policy/latest.pt` after verifying the resume boundary. An interrupt names
+both the phase and iteration where it stopped.
+
 `NotInStage` and other operational failures keep their traceback so the exact
 pause, resume, reset or restart call remains visible. Held input is released on
-every exit, and an interrupt during an update leaves the game paused - the next
-start finds that menu and leaves it from `Return to Game` itself.
+every exit. An exception during an update leaves the game paused; after handling
+the failure, resume manually with `Z` or restart training, whose `reset()` leaves
+that menu only from `Return to Game`.
 
 - `training/policy.py` - `FixedPolicy`, `EvasivePolicy` and `RandomPolicy`,
   behind one `Policy` boundary.
@@ -334,8 +345,9 @@ observation, info = env.reset()
 env.close()  # releases the game session the adapter built
 ```
 
-`pixi run test-training` runs the RL protocol, reward, model, DAgger and adapter
-suites. The Pixi environment locks Gymnasium, NumPy and CPU PyTorch.
+`pixi run test-training` runs the RL subset of the Python tests, including
+protocol, reward, model, DAgger, PPO, and adapter suites. `pixi run test-python`
+also includes these tests. The Pixi environment locks Gymnasium, NumPy and CPU PyTorch.
 
 `action_repeat` defaults to one because bullet avoidance needs frame-level
 control. `max_steps` counts model decisions rather than raw game frames; the
@@ -377,11 +389,11 @@ to spend one. `reset()` clears the annotation pairing and state for a genuinely
 independent trajectory; a PPO rollout boundary in the middle of the same game
 must not call it.
 
-Resume an interrupted run from its latest checkpoint with:
+Only the current checkpoint format is accepted; older formats are rejected for
+both evaluation and resume. The format version and schema validation are defined
+in [rl/checkpoint.py](./rl/checkpoint.py).
 
-Checkpoint format 3 is the first entity-attention format. Older MLP checkpoints
-are rejected rather than partially migrated because both their observation
-semantics and parameter graph differ.
+Resume an interrupted run from its latest checkpoint with:
 
 ```powershell
 pixi run python -m training.train --resume --checkpoint-dir runs/policy
@@ -397,11 +409,10 @@ pixi run python -m training.train --resume runs/policy/iteration-00000125-dagger
 ```
 
 The saved training hyperparameters are restored, while
-`--dagger-iterations`/`--ppo-iterations` remain total phase limits. Version-1
-checkpoints remain valid for evaluation, but cannot resume because they contain
-neither the aggregate buffer nor RNG state. The live game is external state and
-is not checkpointed: resume attaches to its current stage position and starts a
-new rollout boundary there.
+`--dagger-iterations`/`--ppo-iterations` remain total phase limits. Resuming requires
+complete training state, including the aggregate buffer and RNG state. The live
+game is external state and is not checkpointed: resume attaches to its current
+stage position and starts a new rollout boundary there.
 
 Open: tuning DAgger and PPO against a real stage. Nothing here has been tuned
 with the game in front of it, and `BULLET_LEAD` and the laser box are still
