@@ -773,3 +773,58 @@ SHA-256 `f076055a5b727eebc4a06ddbd70b7ed3ece7f30f95fbb7fa14be6aec6fa19913`.
 Both candidates remain scheduled for the same preregistered nine-game fresh
 baseline comparison. These offline descriptions establish neither score
 improvement nor PPO readiness, and no candidate is promoted.
+
+### Sampling-pair live adapter and actual plan
+
+The original worker preparation was preserved as 14 hash-bound files before
+synchronization in `sampling-pair-live-preparation-before-v2-sync/`. The new live
+adapter now points to upstream sampling v2, pins its exact six source files and
+uses the same root-lock snapshot mapping. The six earlier frozen game tools
+remain byte-identical. The local first live version remains
+`sampling-pair-live-v1`; its version number is independent of upstream v2.
+
+This compatibility work happened after offline descriptions were inspected.
+The adapter binds both the original prospective scientific registration and
+its pre-training path-only v2 amendment by their existing SHA values. It checks
+unchanged scientific fields and order, and does not claim that later adapter
+edits were a new blind registration. Neither offline recall nor FP counts were
+used to select an arm or change the nine-game protocol.
+
+Source-only compilation bypasses stale frozen-tool bytecode. The adapter rejects
+preloaded project/runtime modules and standalone/package/archive bytecode, then
+sets an exclusive empty cache prefix inherited by the unchanged child launcher.
+A separate environment inspection found the installed editable importer had
+auto-rebuild enabled. The adapter now uses that importer's existing
+`SKBUILD_EDITABLE_SKIP` marker to reuse the already built extension in parent
+and child. All five installed Python files match the frozen production sources;
+the imported native extension matches the protected upstream input. A controlled
+import check constructed no Session/Env, connected to no game, wrote no bytecode
+and invoked no build subprocess. No environment install/resolve was run.
+
+Final stdlib selftests pass 40/40 normally and 40/40 with `-O`, including the
+actual installed helper's pre-lock/pre-build marker return and the unchanged
+two-field import-boundary receipt contract. Both modified Python files compile.
+The actual library-tree sourceless-bytecode scan passed. Independent reviews
+`bg_mxcc1svv_8475e67f` and final follow-up `bg_mxcceh7p_bd96be54` found no P0-P2
+issue in the final adapter, protocol, tests and documentation. The final adapter
+SHA-256 is `b743f44f9865ba950e7ffead097cd76afb452b51501debe6c8608ff163cd8973`;
+its independent source-review receipt SHA-256 is
+`a3a1fc467815fadd5c00d929a5a42deea2660d1ebf926c8afd5c7a54825193c4`.
+
+The actual live plan was created exactly once and read back through its complete
+real-input gate, without loading a model or connecting to the game:
+`sampling-pair-live-v1/plan.json`, SHA-256
+`064b11cd5a3b6929ac2e0b47249adf1b8a8d21962a34ed4e5cb9d0668896c807`.
+It binds 199 evidence files and seven exact game-tool/adapter snapshots, the
+original baseline, both frozen v2 candidates and their shared split identity.
+Order remains `base1,A1,B1,A2,B2,base2,B3,base3,A3`. All nine labels were unused,
+there was no controller lock or failed-plan marker, and the main-agent readback
+imported no game or model runtime. Independent actual-plan review
+`bg_mxcckjmk_872f0837` separately verified all 199 evidence identities
+(1,373,615,805 bytes), seven snapshots and unchanged final source hashes, with
+no P0-P2 finding. The main agent reviewed that result and exclusively published
+`sampling-pair-live-v1/actual-plan-independent-review.json`, SHA-256
+`2645c47936a905952091553a11d2a43bb20a60340b2207e0daac7c9539d6f6e2`.
+The plan creation is consumed; no case had started at this checkpoint. Future
+execution still requires each live image, fresh start, full ending and strict
+cleanup gate; this preparation establishes no real-game result.
