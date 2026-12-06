@@ -481,3 +481,51 @@ not just positive exposure; restored runs keep the saved sampling/weight
 configuration. A different sampler would require an explicit new offline fork,
 not a misleading resume override. No such additional experiment is reported
 as executed here.
+
+## New three-game initializer recheck
+
+A separate plan fixed three new games of the selected offline initializer,
+SHA-256 `dc797d7971499ba732b474c8e447634e785f7cc7ee336d5ff483bd56a916ba59`,
+before any of them started. The five shared tools stayed identical to that
+plan. The old 929,826-point pilot, teacher rollouts and online96 games are
+excluded. Every new game independently repeated the same fresh-title
+Easy/Reimu-A setup, paused raw clock120, score0/power0/lives2/player(0,400),
+with no step cap.
+
+| New initializer case | Score | Observed frames | Steps | Bomb requests | TP / FN / FP / TN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| controlled-initializer-w16-1 | 363,022 | 6,795 | 6,726 | 1 | 0 / 18 / 1 / 6,707 |
+| controlled-initializer-w16-2 | 387,629 | 7,624 | 7,591 | 3 | 2 / 25 / 1 / 7,563 |
+| controlled-initializer-w16-3 | 654,239 | 11,569 | 11,520 | 3 | 2 / 22 / 1 / 11,495 |
+
+All three reached complete `game_over`, exited 0, recorded `cleanup_error:null`
+and released the lock. Their mean score is **468,296.6667**, or **1.6415% below**
+the frozen baseline's 476,112 and 38.8109% above online96's 337,363. Mean observed
+frames are **8,662.6667**, or **15.2870% above** the baseline's 7,514. Medians are
+387,629 points and 7,624 observed frames. These are distinct score and survival
+measurements: longer observed survival does not establish a scoring gain.
+
+Aggregated teacher decision confusion is **TP 4 / FN 65 / FP 3 / TN 25,765** with
+seven bomb requests; neither four TPs nor seven requests proves successful
+activation. Observed adjacent-snapshot life decreases/increases total 9/0,
+again event lower bounds. The teacher labels come from each model's own
+visited states, so confusion totals are not matched hazard comparisons.
+
+The exclusive `initializer-recheck-v1/comparison.json`, SHA-256
+`6d8a51d422c23b4589cacd10f01b1c45d341b8cabe1de590fd92bbd032e6aa51`,
+recomputed all nine complete cases. Its baseline/online96 summaries match the
+preceding report field-for-field, and that report's frozen SHA remains unchanged.
+The three-case initializer plan SHA-256 is
+`8a207f6b1ee276e523c1f25c5961a2141951f570be0b801be5754174a88dbb96`.
+The one legacy baseline cleanup-metadata limitation remains visible. All frame
+counter/reset, request-count, nonpaired RNG and small-sample limitations above
+still apply. The initializer had already been selected using historical
+results; these three new games are a follow-up, not blind selection evidence.
+Neither the high pilot nor this near-baseline mean establishes a stable
+improvement. The protected baseline remains unchanged and is not replaced.
+
+Independent review `bg_mxca2a2f_39f01dd9` recalculated the raw results, checked
+18 static screenshots and all plan/source/start/terminal/exit bindings, and
+found no P0-P2 issue. Its receipt is
+`initializer-recheck-v1/independent-review-v1.json`; the reviewer did not re-run
+any game, comparison, training or holdout inference. `git diff --check` passed.
