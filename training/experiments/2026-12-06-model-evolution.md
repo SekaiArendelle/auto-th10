@@ -352,3 +352,52 @@ The 60,416 warmup-sample counter stopped accumulating once its requirement was
 met; it is not the total online collection count. The final loss and moving
 pre-update validation are not independent gameplay tests. This checkpoint is a
 frozen evaluation candidate; promotion requires the complete three-game comparison.
+
+## Complete online-candidate comparison: regression
+
+All three `controlled-online-w16` cases used the frozen iteration-96 checkpoint
+above, passed the same visual and numeric fresh-title checks as the baseline,
+and ended naturally in game over. Every prepare/run exit is 0 with null errors,
+verified cleanup, and released locks. Each launch binds the same final-audit SHA.
+No pilot, teacher rollout, step-limited episode, or failed attempt enters the
+exclusive `controlled-online-comparison.json` publication.
+
+| Candidate case | Score | Observed counter frames | Steps | Bomb requests | Observed life decreases / increases |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| controlled-online-w16-1 | 341,972 | 6,249 | 6,222 | 0 | 3 / 0 |
+| controlled-online-w16-2 | 330,189 | 6,646 | 6,606 | 1 | 3 / 0 |
+| controlled-online-w16-3 | 339,928 | 7,345 | 7,314 | 0 | 3 / 0 |
+| Mean | 337,363 | 6,746.67 | | | |
+| Median | 339,928 | 6,646 | | | |
+
+Mean score is **29.14% lower** than the baseline's 476,112; mean observed frames
+are **10.21% lower** than 7,514. Median observed frames are higher than the
+baseline's 6,258, so the frame result is not uniformly worse across summaries.
+All three candidate scores are below all three baseline scores. With only three
+unpaired games per model and no verified game RNG seed, this is an observed
+regression in this comparison, not a statistical-significance claim.
+
+Combined candidate teacher bomb confusion is TP 0, FN 39, FP 1, TN 20,102, with
+one bomb request in total. The baseline totals are TP 0, FN 12, FP 10, TN 22,355,
+with ten requests. These decisions arise on different state distributions;
+repeated FN cannot be counted as independent emergencies, and requests do not
+prove successful use. The bomb behavior motivates a frozen-head diagnosis but
+does not establish the cause of the score regression. The original baseline's
+first cleanup-metadata limitation remains explicitly represented in the report.
+
+The candidate is **not promoted**; protected checkpoints remain unchanged.
+Completing the online updates and their audit establishes training lineage,
+not model improvement. Further work must preserve this negative result and
+separate diagnosis and a new candidate's complete real-game comparison.
+
+Before publication, independent review found three local-tool validation gaps:
+Python optimization removed assertion gates, launch checked visual acknowledgement
+without its configuration values, and signed/non-integer counts could satisfy
+aggregate equations. The tools now use explicit exceptions, exact Easy/Reimu-A
+configuration checks, and integer/nonnegative count validation before equations.
+The correction review exercised both compilation optimization modes, each with
+110 comparison rejection cases, 19 launch rejection cases, and three positive
+controls. Real baseline JSON still aggregates to 476,112 / 7,514. Those tests
+mock model hashes, image stat, file outputs, and process creation; they do not
+substitute for the actual case hashes, captures, and terminal/cleanup evidence.
+`formal-tools-review-v1.json` binds the reviewed tool hashes and review records.
