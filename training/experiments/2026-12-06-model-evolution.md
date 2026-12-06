@@ -308,3 +308,47 @@ the title. The failed preparation, retained-lock inspection, and successful
 recovery are preserved separately; no training artifact was overwritten.
 `docs/game-ui.md` records the measured path in commit `c549ed5`. The new setup's
 weapon image was visually verified before its numeric initial-state checks.
+
+## Completed two-segment DAgger continuation
+
+The real continuation finished iterations 84–96 in 307.068 seconds. Its exit
+record is code 0, error null, cleanup-error null, and protected-error null;
+cleanup verified a pause at raw clock 5,502 and released the controller lock.
+The exclusive final audit then succeeded with status
+`verified_two_segment_dagger_budget_exhausted_ppo_skipped`:
+
+| Field | Verified result |
+| --- | --- |
+| Final checkpoint | `online-bounded-w16-v2/latest.pt` |
+| Checkpoint SHA-256 | `4505db7c72e9f7550d0e57b33667585fa70a100ed36a8e17d4a50737d009e355` |
+| Audit receipt | `online-bounded-w16-v2/verified-online.json` |
+| Receipt SHA-256 | `f4ff28059651fa49bd5ee206fbe53c8be9034d2deeb716235a879e131646bb41` |
+| Published training state | iteration 96, DAgger 96, PPO 0, phase `dagger` |
+| Adam step per actor parameter | 1,536 |
+| Actor parameters changed since published 83 | 52 / 52 |
+| Retained buffer | 120,074 / capacity 150,000; no eviction |
+| Seed / retained online rows | 22,873 / 97,201 |
+| Online rows from v1 / new v2 | 83,889 / 13,312 |
+
+All 11 fields of the complete 106,762-row restored prefix remain bitwise
+identical. Model and optimizer tensors pass finite/shape/dtype checks; the
+untrained critic retains its initial bits and has no Adam state. The final
+receipt binds each segment's own sources and exact ordered rollout boundaries,
+real checkpoint and optimizer restoration, sampling RNG at both 83 and 96,
+and unchanged hashes of all three protected models. It does not merge the two
+physical games into one trajectory or admit the failed provisional 84.
+
+Across the 96 published iterations, natural replay identifies 393,216 total
+row draws: 151,769 seed and 241,447 online draws. The online draws cover 73,717
+distinct online rows; 23,484 retained online rows were never selected. Only 100
+online draws contain a positive teacher bomb action; these include repeats and
+are not 100 unique emergencies or successful bomb activations. Seed samples
+are not online teacher execution. This remains index-selection evidence rather
+than an independent numerical replay of the optimizer's gradients.
+
+The default curriculum did not pass. The trainer explicitly reported that the
+DAgger budget ended without starting PPO, and the verified state is not PPO-ready.
+The 60,416 warmup-sample counter stopped accumulating once its requirement was
+met; it is not the total online collection count. The final loss and moving
+pre-update validation are not independent gameplay tests. This checkpoint is a
+frozen evaluation candidate; promotion requires the complete three-game comparison.
