@@ -5,6 +5,9 @@ PATH is a label directory, its parent containing ``label``, or a dataset root
 containing ``thdataset/label``. Only the label directory is enumerated/read.
 Names must be ``<prefix>_<nonnegative ID>.json`` or ``<ID>.json`` with a single
 prefix per trajectory. IDs determine order; they are not game frame numbers.
+Directories with ``manifest.json`` load verified legacy trajectory packages.
+``import_legacy_dataset`` preserves every snapshot and the original label bytes
+in a streaming archive; frozen-tail trimming remains an analysis decision.
 
 Schema ``auto_th10.legacy_trajectory`` version 1 preserves the complete source
 JSON under ``observed``. It never fills absent gameplay fields, caps entities,
@@ -32,17 +35,22 @@ stdout remains one bounded JSON object. Both destinations refuse overwriting.
 """
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import math
 import os
 import re
+import tarfile
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from statistics import median
 from types import MappingProxyType
+
+from .trajectories import DatasetInfo
 
 SCHEMA_NAME = "auto_th10.legacy_trajectory"
 SCHEMA_VERSION = 1
@@ -213,7 +221,7 @@ def _source_signature(stat: os.stat_result) -> tuple[object, ...]:
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
 
 
-def _read_snapshot(path: Path, source_id: int) -> LegacySnapshot:
+def _read_label_bytes(path: Path) -> tuple[bytes, os.stat_result]:
     try:
         with path.open("rb") as stream:
             before = os.fstat(stream.fileno())
@@ -228,16 +236,29 @@ def _read_snapshot(path: Path, source_id: int) -> LegacySnapshot:
                 or stat.st_size != len(raw)
             ):
                 raise LegacyValidationError("source changed while reading; retry with stable labels")
+    except (OSError, ValueError) as error:
+        raise LegacyValidationError(f"{path}: cannot read scene: {error}") from error
+    return raw, stat
+
+
+def _parse_scene(raw: bytes, path: Path) -> dict[str, object]:
+    try:
         value = json.loads(
             raw.decode("utf-8-sig"), object_pairs_hook=_unique_object,
             parse_constant=_reject_constant,
         )
-    except (OSError, ValueError, RecursionError) as error:
+        return _validate_scene(value, path)
+    except (ValueError, RecursionError) as error:
         raise LegacyValidationError(f"{path}: cannot read scene: {error}") from error
-    try:
-        observed = _freeze(_validate_scene(value, path))
-    except RecursionError as error:
-        raise LegacyValidationError(f"{path}: JSON nesting is too deep") from error
+
+
+def _scene_sha256(value: dict[str, object]) -> str:
+    # Canonical JSON keeps true distinct from 1 (Python container equality does not).
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
+def _snapshot_clock(stat: os.stat_result) -> tuple[float | None, int | None, str | None]:
     mtime = stat.st_mtime
     mtime_ns = stat.st_mtime_ns
     valid_clock = (
@@ -245,13 +266,19 @@ def _read_snapshot(path: Path, source_id: int) -> LegacySnapshot:
         and math.isclose(mtime, mtime_ns / 1_000_000_000, rel_tol=1e-15, abs_tol=1e-6)
     )
     clock_issue = None if valid_clock else f"invalid_mtime: seconds={mtime!r}, ns={mtime_ns!r}"
-    # Canonical JSON keeps true distinct from 1 (Python container equality does not).
-    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    scene_sha256 = hashlib.sha256(canonical.encode("ascii")).hexdigest()
+    return float(mtime) if valid_clock else None, mtime_ns if valid_clock else None, clock_issue
+
+
+def _read_snapshot(path: Path, source_id: int) -> LegacySnapshot:
+    raw, stat = _read_label_bytes(path)
+    value = _parse_scene(raw, path)
+    try:
+        observed = _freeze(value)
+    except RecursionError as error:
+        raise LegacyValidationError(f"{path}: JSON nesting is too deep") from error
     return LegacySnapshot(
-        source_id, path.name, hashlib.sha256(raw).hexdigest(), scene_sha256, observed,
-        float(mtime) if valid_clock else None,
-        mtime_ns if valid_clock else None, clock_issue,
+        source_id, path.name, hashlib.sha256(raw).hexdigest(), _scene_sha256(value), observed,
+        *_snapshot_clock(stat),
     )
 
 
@@ -381,8 +408,25 @@ def load_legacy_trajectory(
             raise ValueError(f"{name} must be a positive finite number")
     if type(trim_frozen_tail) is not bool:
         raise TypeError("trim_frozen_tail must be bool")
-    directory = _label_directory(source)
-    snapshots = tuple(_read_snapshot(path, source_id) for source_id, path in _source_files(directory))
+    manifest = source / "manifest.json"
+    if manifest.exists() or manifest.is_symlink():
+        snapshots = _load_dataset_snapshots(source)
+        directory = source.resolve()
+    else:
+        directory = _label_directory(source)
+        snapshots = tuple(_read_snapshot(path, source_id) for source_id, path in _source_files(directory))
+    return _analyze_snapshots(
+        directory, snapshots, trim_frozen_tail=trim_frozen_tail,
+        teleport_distance=teleport_distance, max_interval_s=max_interval_s,
+    )
+
+
+def _analyze_snapshots(
+    directory: Path, snapshots: tuple[LegacySnapshot, ...], *,
+    trim_frozen_tail: bool = True, teleport_distance: float = 100.0,
+    max_interval_s: float = 1.0,
+) -> LegacyTrajectory:
+    """Apply the same conservative analysis to source labels and verified packages."""
     frozen_segments = _frozen_spans(snapshots)
     filtered = 0
     if trim_frozen_tail and frozen_segments and frozen_segments[-1].end_source_id == snapshots[-1].source_id:
@@ -447,6 +491,292 @@ def to_row(sample: LegacySample) -> dict[str, object]:
         },
         "weak_annotation": annotation,
     }
+
+
+def _row_fields(value: object, fields: set[str], location: str) -> dict[str, object]:
+    if not isinstance(value, dict) or value.keys() != fields:
+        raise LegacyValidationError(f"{location}: expected fields {sorted(fields)}")
+    return value
+
+
+def _row_integer(value: object, location: str) -> int:
+    if type(value) is not int or value < 0:
+        raise LegacyValidationError(f"{location}: expected a nonnegative integer (not bool)")
+    return value
+
+
+def _row_number(value: object, location: str) -> None:
+    try:
+        valid = type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        valid = False
+    if not valid:
+        raise LegacyValidationError(f"{location}: expected a finite number (not bool)")
+
+
+def _snapshot_from_row(value: object, index: int, directory: Path) -> LegacySnapshot:
+    location = f"{directory}: record {index + 1}"
+    row = _row_fields(value, {
+        "schema", "schema_version", "sample_id", "source_id", "source_file",
+        "source_sha256", "scene_sha256", "time_basis", "source_mtime_ns",
+        "estimated_time_s", "clock_issue", "observed", "next_source_id",
+        "next_player", "elapsed_s", "continuity", "weak_annotation",
+    }, location)
+    if (
+        row["schema"] != SCHEMA_NAME or type(row["schema_version"]) is not int
+        or row["schema_version"] != SCHEMA_VERSION or row["time_basis"] != TIME_BASIS
+    ):
+        raise LegacyValidationError(f"{location}: expected legacy schema 1 and mtime time_basis")
+    if _row_integer(row["sample_id"], f"{location}.sample_id") != index:
+        raise LegacyValidationError(f"{location}: sample_id must be consecutive from zero")
+    source_id = _row_integer(row["source_id"], f"{location}.source_id")
+    name = row["source_file"]
+    match = _FILENAME.fullmatch(name) if isinstance(name, str) else None
+    if match is None or int(match["id"]) != source_id:
+        raise LegacyValidationError(f"{location}: source_file must be a safe label basename matching source_id")
+    for field in ("source_sha256", "scene_sha256"):
+        if not isinstance(row[field], str) or re.fullmatch(r"[0-9a-f]{64}", row[field]) is None:
+            raise LegacyValidationError(f"{location}.{field}: expected a SHA-256 hex digest")
+    observed = _validate_scene(row["observed"], directory / name)
+    if _scene_sha256(observed) != row["scene_sha256"]:
+        raise LegacyValidationError(f"{location}: scene_sha256 does not match canonical observed")
+    ns, seconds, issue = (row[key] for key in ("source_mtime_ns", "estimated_time_s", "clock_issue"))
+    if ns is None:
+        if seconds is not None or not isinstance(issue, str) or not issue.startswith("invalid_mtime:"):
+            raise LegacyValidationError(f"{location}: inconsistent invalid source clock metadata")
+    else:
+        _row_integer(ns, f"{location}.source_mtime_ns")
+        _row_number(seconds, f"{location}.estimated_time_s")
+        if (
+            not _positive_finite(ns) or not _positive_finite(seconds) or issue is not None
+            or not math.isclose(seconds, ns / 1_000_000_000, rel_tol=1e-15, abs_tol=1e-6)
+        ):
+            raise LegacyValidationError(f"{location}: inconsistent source_mtime_ns/estimated_time_s/clock_issue")
+    # Exported analysis is untrusted. Validate its shape, then recompute it from
+    # snapshots with the caller's heuristics; it can never grant training labels.
+    if row["next_source_id"] is not None:
+        _row_integer(row["next_source_id"], f"{location}.next_source_id")
+    if row["next_player"] is not None:
+        _validate_vector(row["next_player"], 2, f"{location}.next_player")
+    if row["elapsed_s"] is not None:
+        _row_number(row["elapsed_s"], f"{location}.elapsed_s")
+        if row["elapsed_s"] <= 0:
+            raise LegacyValidationError(f"{location}.elapsed_s: expected positive seconds")
+    continuity = _row_fields(row["continuity"], {
+        "usable_for_weak_waypoint", "break_reasons", "missing_ids", "wall_clock_delta_s",
+        "teleport_suspected", "repeated_scene",
+    }, f"{location}.continuity")
+    for field in ("usable_for_weak_waypoint", "teleport_suspected", "repeated_scene"):
+        if type(continuity[field]) is not bool:
+            raise LegacyValidationError(f"{location}.continuity.{field}: expected bool")
+    reasons = continuity["break_reasons"]
+    allowed_reasons = {
+        "trimmed_frozen_tail", "end_of_source", "missing_ids", "invalid_mtime",
+        "nonpositive_mtime_delta", "long_wall_clock_interval", "teleport_suspected", "repeated_scene",
+    }
+    if not isinstance(reasons, list) or any(
+        not isinstance(reason, str) or reason not in allowed_reasons for reason in reasons
+    ):
+        raise LegacyValidationError(f"{location}.continuity.break_reasons: invalid legacy reasons")
+    if continuity["wall_clock_delta_s"] is not None:
+        _row_number(continuity["wall_clock_delta_s"], f"{location}.continuity.wall_clock_delta_s")
+    gaps = continuity["missing_ids"]
+    if not isinstance(gaps, list) or len(gaps) > 1:
+        raise LegacyValidationError(f"{location}.continuity.missing_ids: expected zero or one gap")
+    for gap in gaps:
+        _row_fields(gap, {"start", "end", "count"}, f"{location}.continuity.missing_ids")
+        for field in gap:
+            _row_integer(gap[field], f"{location}.continuity.missing_ids.{field}")
+        if gap["end"] < gap["start"] or gap["count"] != gap["end"] - gap["start"] + 1:
+            raise LegacyValidationError(f"{location}: inconsistent missing_ids range")
+    annotation = row["weak_annotation"]
+    if annotation is not None:
+        _row_fields(annotation, {
+            "kind", "supervision", "is_action_label", "units", "delta_player", "target_player",
+        }, f"{location}.weak_annotation")
+        if (
+            annotation["kind"] != "player_waypoint" or annotation["supervision"] != "weak"
+            or annotation["is_action_label"] is not False or annotation["units"] != "source_coordinates"
+        ):
+            raise LegacyValidationError(f"{location}: untrusted annotation is not a weak player waypoint")
+        for field in ("delta_player", "target_player"):
+            _validate_vector(annotation[field], 2, f"{location}.weak_annotation.{field}")
+    return LegacySnapshot(
+        source_id, name, row["source_sha256"], row["scene_sha256"], _freeze(observed),
+        None if seconds is None else float(seconds), ns, issue,
+    )
+
+
+class _StrictLabelTarInfo(tarfile.TarInfo):
+    @classmethod
+    def frombuf(cls, buf: bytes, encoding: str, errors: str) -> tarfile.TarInfo:
+        # ignore_zeros scans beyond tar padding, but normally also skips damaged
+        # headers. Preserve the padding scan without concealing invalid members.
+        try:
+            return super().frombuf(buf, encoding, errors)
+        except (tarfile.InvalidHeaderError, tarfile.TruncatedHeaderError) as error:
+            raise tarfile.ReadError(str(error)) from error
+
+
+def _verify_source_labels(path: Path, snapshots: tuple[LegacySnapshot, ...]) -> None:
+    expected = {snapshot.source_file: snapshot for snapshot in snapshots}
+    seen: set[str] = set()
+    try:
+        with (
+            gzip.open(path, "rb") as compressed,
+            tarfile.open(
+                fileobj=compressed, mode="r|", ignore_zeros=True, tarinfo=_StrictLabelTarInfo,
+            ) as archive,
+        ):
+            for member in archive:
+                name = member.name
+                if (
+                    member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                    or member.issparse() or _FILENAME.fullmatch(name) is None
+                    or name not in expected or name in seen
+                ):
+                    raise LegacyValidationError(f"{path}: unsafe, duplicate or unexpected source label {name!r}")
+                seen.add(name)
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise LegacyValidationError(f"{path}: cannot read source label {name!r}")
+                with stream:
+                    raw = stream.read()
+                snapshot = expected[name]
+                if len(raw) != member.size or hashlib.sha256(raw).hexdigest() != snapshot.source_sha256:
+                    raise LegacyValidationError(f"{path}: source_sha256 mismatch for {name}")
+                observed = _parse_scene(raw, Path(name))
+                if _scene_sha256(observed) != snapshot.scene_sha256:
+                    raise LegacyValidationError(f"{path}: source label scene_sha256 mismatch for {name}")
+    except (OSError, EOFError, tarfile.TarError) as error:
+        raise LegacyValidationError(f"{path}: cannot read source_labels archive: {error}") from error
+    if seen != expected.keys():
+        raise LegacyValidationError(f"{path}: missing source labels {sorted(expected.keys() - seen)}")
+
+
+def _load_dataset_snapshots(directory: Path) -> tuple[LegacySnapshot, ...]:
+    from .trajectories import iter_rows, open_dataset
+
+    try:
+        info = open_dataset(directory, expected_kind="legacy")
+        directory = info.directory
+        snapshots = tuple(
+            _snapshot_from_row(row, index, directory)
+            for index, row in enumerate(iter_rows(directory, expected_kind="legacy"))
+        )
+        if not snapshots:
+            raise LegacyValidationError(f"{directory}: no legacy records")
+        prefixes: set[str] = set()
+        for index, snapshot in enumerate(snapshots):
+            if index and snapshot.source_id <= snapshots[index - 1].source_id:
+                raise LegacyValidationError(f"{directory}: source_id must be strictly increasing and unique")
+            prefixes.add(_FILENAME.fullmatch(snapshot.source_file)["prefix"] or "")
+        if len(prefixes) != 1:
+            raise LegacyValidationError(f"{directory}: mixed filename prefixes; expected one trajectory")
+        attachments = [item for item in info.manifest["files"] if item["role"] == "source_labels"]
+        if len(attachments) != 1:
+            raise LegacyValidationError(f"{directory}: expected exactly one source_labels attachment")
+        archive = (directory / attachments[0]["path"]).resolve()
+        if not archive.is_relative_to(directory):
+            raise LegacyValidationError(f"{directory}: unsafe source_labels path")
+        _verify_source_labels(archive, snapshots)
+        return snapshots
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        if isinstance(error, LegacyValidationError):
+            raise
+        raise LegacyValidationError(f"{directory}: cannot read legacy dataset: {error}") from error
+
+
+def import_legacy_dataset(
+    source: Path, output: Path, *, producer: dict[str, object],
+    metadata: dict[str, object] | None = None,
+) -> DatasetInfo:
+    """Publish every raw snapshot and label byte, keeping trimming analysis-only."""
+    from .trajectories import DatasetWriter, open_dataset
+
+    manifest = source / "manifest.json"
+    if manifest.exists() or manifest.is_symlink():
+        raise LegacyValidationError("import requires original source labels, not an existing dataset")
+    trajectory = load_legacy_trajectory(source, trim_frozen_tail=False)
+    if output.resolve().is_relative_to(trajectory.source):
+        raise ValueError(f"{output}: output must be outside the source label directory")
+    analysis = _analyze_snapshots(trajectory.source, trajectory.snapshots)
+    protected = {
+        "source_directory": str(trajectory.source),
+        "time_basis": TIME_BASIS,
+        "raw_samples": len(trajectory.snapshots),
+        "source_labels": "source-labels.tar.gz",
+        "training_eligible": False,
+        "supervision": "weak_player_waypoints_only; no_action_bomb_velocity_or_game_frame_inference",
+        "analysis_heuristics": {
+            "trim_frozen_tail": True, "teleport_distance": analysis.teleport_distance,
+            "max_interval_s": analysis.max_interval_s,
+        },
+    }
+    if metadata is not None and not isinstance(metadata, dict):
+        raise TypeError("metadata must be a dict or None")
+    if metadata is not None and protected.keys() & metadata.keys():
+        raise ValueError(f"metadata cannot override protected source fields: {sorted(protected.keys() & metadata.keys())}")
+    signatures: dict[Path, tuple[object, ...]] = {}
+    with DatasetWriter(output, kind="legacy", producer=producer, metadata={**(metadata or {}), **protected}) as writer:
+        unregistered: dict[Path, tuple[int, int] | None] = {}
+        try:
+            for sample in trajectory.samples:
+                writer.write(to_row(sample))
+            attachment = writer.staging_path / "source-labels.tar.gz"
+            with attachment.open("xb") as stream:
+                unregistered[attachment] = _file_identity(os.fstat(stream.fileno()))
+                with tarfile.open(fileobj=stream, mode="w|gz", format=tarfile.PAX_FORMAT) as archive:
+                    for snapshot in trajectory.snapshots:
+                        path = trajectory.source / snapshot.source_file
+                        raw, stat = _read_label_bytes(path)
+                        if hashlib.sha256(raw).hexdigest() != snapshot.source_sha256:
+                            raise LegacyValidationError(f"{path}: source changed; source_sha256 mismatch")
+                        if _snapshot_clock(stat) != (
+                            snapshot.estimated_time_s, snapshot.source_mtime_ns, snapshot.clock_issue,
+                        ):
+                            raise LegacyValidationError(f"{path}: source changed; mtime metadata mismatch")
+                        current = path.stat()
+                        if _source_signature(stat) != _source_signature(current):
+                            raise LegacyValidationError(f"{path}: source changed during import")
+                        # Compare ctime only between path stats: on Windows it may
+                        # differ between path stat and handle fstat (creation time).
+                        signatures[path] = (*_source_signature(current), current.st_ctime_ns)
+                        member = tarfile.TarInfo(snapshot.source_file)
+                        member.size = len(raw)
+                        # The row's integer ns is authoritative; tar seconds are only a hint.
+                        member.mtime = snapshot.source_mtime_ns // 1_000_000_000 if snapshot.source_mtime_ns is not None else 0
+                        archive.addfile(member, io.BytesIO(raw))
+            writer.add_attachment("source-labels.tar.gz", role="source_labels")
+            del unregistered[attachment]
+            summary_path = writer.staging_path / "summary.json"
+            with summary_path.open("x", encoding="utf-8", newline="\n") as stream:
+                unregistered[summary_path] = _file_identity(os.fstat(stream.fileno()))
+                json.dump(summarize_legacy_trajectory(analysis, detail_limit=None), stream, allow_nan=False, indent=2)
+                stream.write("\n")
+            writer.add_attachment("summary.json", role="analysis")
+            del unregistered[summary_path]
+            if [path for _, path in _source_files(trajectory.source)] != list(signatures):
+                raise LegacyValidationError(f"{trajectory.source}: source labels changed during import")
+            for path, signature in signatures.items():
+                stat = path.stat()
+                if (*_source_signature(stat), stat.st_ctime_ns) != signature:
+                    raise LegacyValidationError(f"{path}: source changed during import")
+        except BaseException as error:
+            # The core owns registered attachments; retain only files whose
+            # identity cannot be proven rather than deleting a competing file.
+            for path, identity in unregistered.items():
+                try:
+                    if identity is None or _file_identity(path.lstat()) != identity:
+                        error.add_note(f"{path}: partial attachment retained; ownership cannot be confirmed")
+                    else:
+                        path.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as cleanup_error:
+                    error.add_note(f"{path}: partial attachment cleanup failed: {cleanup_error}")
+            raise
+    return open_dataset(output, expected_kind="legacy")
 
 
 def _bounded(items: Sequence[object], limit: int | None) -> dict[str, object]:

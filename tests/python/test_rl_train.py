@@ -1,6 +1,8 @@
 import contextlib
 import io
 import itertools
+import gzip
+import hashlib
 import json
 import pathlib
 import random
@@ -11,8 +13,10 @@ from unittest import mock
 
 import torch
 
-from auto_th10 import NotInStage
-from training import train
+from auto_th10 import Action, NotInStage
+from test_rl_demonstrations import trajectory
+from training import demonstrations, train
+from training.dataset import to_row
 from training.rl import (
     ActionSpec,
     ActorCritic,
@@ -25,6 +29,7 @@ from training.rl import (
 )
 from training.rl.curriculum import CurriculumSpec, TeacherCurriculum
 from training.rl.actions import ModelAction
+from training.trajectories import DatasetWriter, dataset_fingerprint
 
 
 class _FakeEnv:
@@ -69,6 +74,16 @@ class TrainEntryPointTests(unittest.TestCase):
         self.assertEqual(args.checkpoint_every, 25)
         self.assertEqual(args.tensorboard_dir, train.DEFAULT_TENSORBOARD_ROOT)
         self.assertFalse(args.resume)
+
+    def test_demonstration_parser_accepts_old_single_and_ordered_repeated_paths(self) -> None:
+        single = train.build_parser().parse_args(["--demonstrations", "old.jsonl"])
+        multiple = train.build_parser().parse_args([
+            "--demonstrations", "first", "second.jsonl.gz", "--demonstrations", "third.jsonl",
+        ])
+        self.assertEqual(single.demonstrations, [pathlib.Path("old.jsonl")])
+        self.assertEqual(multiple.demonstrations, [
+            pathlib.Path("first"), pathlib.Path("second.jsonl.gz"), pathlib.Path("third.jsonl")
+        ])
 
     def test_iterations_counts_from_one_and_inf_has_no_last(self) -> None:
         self.assertEqual(list(train._iteration_range(3)), [1, 2, 3])
@@ -742,9 +757,165 @@ class TrainEntryPointTests(unittest.TestCase):
         self.assertEqual(resumed["initialized_from"], origin["initialized_from"])
         self.assertEqual(resumed["initialized_sha256"], origin["initialized_sha256"])
         self.assertEqual(resumed["demonstrations_sha256"], origin["demonstrations_sha256"])
+        self.assertEqual(resumed["sources"], origin["sources"])
         self.assertEqual(
             resumed["history"], [{key: value for key, value in origin.items() if key != "history"}]
         )
+
+    def test_directory_provenance_hashes_manifest_and_preserves_order_and_resume_origin(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            package, bare = root / "package", root / "bare.jsonl"
+            row = to_row(trajectory([Action.RIGHT], [1])[0])
+            with DatasetWriter(package, kind="memory", producer={"kind": "script", "name": "test"}) as writer:
+                writer.write(row)
+            bare.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            manifest_hash = hashlib.sha256((package / "manifest.json").read_bytes()).hexdigest()
+            single_args = train.build_parser().parse_args(["--demonstrations", str(package)])
+            single = train._source_provenance(single_args)
+            self.assertEqual(single["demonstrations_sha256"], manifest_hash)
+            # Direct Path callers keep the previous single-path interface too.
+            single_args.demonstrations = package
+            self.assertEqual(train._source_provenance(single_args)["sources"], single["sources"])
+            args = train.build_parser().parse_args(["--demonstrations", str(bare), str(package)])
+            origin = train._source_provenance(args)
+            self.assertEqual(origin["sources"], [
+                {"path": str(bare.resolve()), "sha256": hashlib.sha256(bare.read_bytes()).hexdigest()},
+                {"path": str(package.resolve()), "sha256": manifest_hash},
+            ])
+            self.assertIsNone(origin["demonstrations_sha256"])
+            (package / "manifest.json").unlink()
+            bare.unlink()
+            (root / "latest.pt").write_bytes(b"resume")
+            resumed_args = train.build_parser().parse_args(["--resume", "--checkpoint-dir", str(root)])
+            resumed = train._source_provenance(
+                resumed_args, checkpoint=SimpleNamespace(training_state={"provenance": origin})
+            )
+            self.assertEqual(resumed["sources"], origin["sources"])
+            self.assertEqual(resumed["demonstrations"], origin["demonstrations"])
+            self.assertEqual(resumed["history"], [{key: value for key, value in origin.items() if key != "history"}])
+
+    def test_legacy_and_invalid_memory_packages_fail_before_optimizer_updates_or_game(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            legacy, invalid = root / "legacy", root / "invalid"
+            with DatasetWriter(legacy, kind="legacy", producer={"kind": "legacy", "name": "test"}) as writer:
+                writer.write({"schema": "auto_th10.legacy_trajectory", "schema_version": 1})
+            row = to_row(trajectory([Action.RIGHT], [1])[0])
+            row["observation"]["enemy_bullets"][0].pop("dx")
+            with DatasetWriter(invalid, kind="memory", producer={"kind": "script", "name": "test"}) as writer:
+                writer.write(row)
+            for path, message in ((legacy, "found legacy"), (invalid, "missing.*dx")):
+                with (
+                    self.subTest(path=path),
+                    mock.patch.object(train.torch.optim, "Adam") as optimizer,
+                    mock.patch.object(train, "MemoryGymEnv") as environment,
+                    mock.patch.object(train, "run_dagger_iteration") as dagger,
+                    mock.patch.object(train, "run_ppo_iteration") as ppo,
+                    contextlib.redirect_stderr(io.StringIO()) as errors,
+                ):
+                    code = train.main(["--demonstrations", str(path), "--checkpoint-dir", str(root / "out")])
+                    self.assertEqual(code, 1)
+                    self.assertRegex(errors.getvalue(), message)
+                    optimizer.assert_not_called()
+                    environment.assert_not_called()
+                    dagger.assert_not_called()
+                    ppo.assert_not_called()
+
+    def test_changed_demonstrations_fail_before_optimizer_or_game(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            first, second = root / "first.jsonl", root / "second.jsonl"
+            data = json.dumps(to_row(trajectory([Action.RIGHT], [1])[0])) + "\n"
+            append = demonstrations._append_demonstrations
+            for multiple in (False, True):
+                with self.subTest(multiple=multiple):
+                    first.write_text(data, encoding="utf-8")
+                    second.write_text(data, encoding="utf-8")
+                    paths = [first, second] if multiple else [first]
+
+                    def load(path: pathlib.Path, **kwargs: object) -> object:
+                        summary = append(path, **kwargs)
+                        if path == paths[-1]:
+                            replacement = root / "replacement.jsonl"
+                            replacement.write_text(data + "\n", encoding="utf-8")
+                            replacement.replace(first)
+                        return summary
+
+                    with (
+                        mock.patch.object(demonstrations, "_append_demonstrations", side_effect=load),
+                        mock.patch.object(train.torch.optim, "Adam") as optimizer,
+                        mock.patch.object(train, "MemoryGymEnv") as environment,
+                        mock.patch.object(train, "run_dagger_iteration") as dagger,
+                        mock.patch.object(train, "run_ppo_iteration") as ppo,
+                        contextlib.redirect_stderr(io.StringIO()) as errors,
+                    ):
+                        code = train.main([
+                            "--demonstrations", *(str(path) for path in paths),
+                            "--checkpoint-dir", str(root / "out"),
+                        ])
+                    self.assertEqual(code, 1, errors.getvalue())
+                    self.assertIn(str(first), errors.getvalue())
+                    self.assertIn("changed", errors.getvalue())
+                    optimizer.assert_not_called()
+                    environment.assert_not_called()
+                    dagger.assert_not_called()
+                    ppo.assert_not_called()
+                    self.writer.add_text.assert_not_called()
+
+    def test_truncated_bare_gzip_fails_before_optimizer_or_game(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            compressed = root / "truncated.jsonl.gz"
+            data = json.dumps(to_row(trajectory([Action.RIGHT], [1])[0])) + "\n"
+            compressed.write_bytes(gzip.compress(data.encode("utf-8"))[:-8])
+            with (
+                mock.patch.object(train.torch.optim, "Adam") as optimizer,
+                mock.patch.object(train, "MemoryGymEnv") as environment,
+                mock.patch.object(train, "run_dagger_iteration") as dagger,
+                mock.patch.object(train, "run_ppo_iteration") as ppo,
+                contextlib.redirect_stderr(io.StringIO()) as errors,
+            ):
+                code = train.main([
+                    "--demonstrations", str(compressed),
+                    "--checkpoint-dir", str(root / "out"),
+                ])
+            self.assertEqual(code, 1, errors.getvalue())
+            self.assertIn("demonstrations were not loaded:", errors.getvalue())
+            self.assertIn(str(compressed), errors.getvalue())
+            self.assertIn("end-of-stream", errors.getvalue())
+            optimizer.assert_not_called()
+            environment.assert_not_called()
+            dagger.assert_not_called()
+            ppo.assert_not_called()
+            self.writer.add_text.assert_not_called()
+
+    def test_multiple_demonstrations_seed_shared_buffer_and_record_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            paths = [root / "first", root / "second"]
+            for path in paths:
+                with DatasetWriter(path, kind="memory", producer={"kind": "script", "name": "test"}) as writer:
+                    for step in trajectory([Action.RIGHT] * 2, [1, 1]):
+                        writer.write(to_row(step))
+            with (
+                mock.patch.object(train, "MemoryGymEnv", return_value=_FakeEnv()),
+                mock.patch.object(train, "run_dagger_iteration", side_effect=KeyboardInterrupt) as run,
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertWarnsRegex(UserWarning, "retained 3 of 4"),
+            ):
+                code = train.main([
+                    "--demonstrations", str(paths[0]), str(paths[1]), "--buffer-capacity", "3",
+                    "--checkpoint-dir", str(root / "out"),
+                ])
+            self.assertEqual(code, 130)
+            self.assertEqual(len(run.call_args.args[4]), 3)
+            source_reports = [call.args[1] for call in self.writer.add_text.call_args_list if call.args[0] == "run/source"]
+            self.assertEqual(len(source_reports), 1)
+            provenance = json.loads(source_reports[0])
+            self.assertEqual(provenance["sources"], [
+                {"path": str(path.resolve()), "sha256": dataset_fingerprint(path)} for path in paths
+            ])
 
     def test_legacy_resume_preserves_legacy_reward_and_schedule(self) -> None:
         args = train.build_parser().parse_args([])

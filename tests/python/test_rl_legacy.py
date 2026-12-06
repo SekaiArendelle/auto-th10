@@ -1,13 +1,18 @@
 """Offline import tests use tiny scenes and never load images or the game API."""
 
 import contextlib
+import copy
+import gzip
 import hashlib
 import io
 import json
 import math
 import os
+import shutil
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from collections.abc import Iterator
@@ -55,6 +60,71 @@ class LegacyTests(unittest.TestCase):
     def metadata(self, stat: os.stat_result, **changes: object) -> SimpleNamespace:
         fields = ("st_dev", "st_ino", "st_size", "st_mtime", "st_mtime_ns", "st_ctime_ns")
         return SimpleNamespace(**({key: getattr(stat, key) for key in fields} | changes))
+
+    def import_dataset(self, name: str = "dataset", **kwargs: object) -> legacy.DatasetInfo:
+        return legacy.import_legacy_dataset(
+            self.labels, self.root / name, producer={"kind": "legacy", "name": "test fixture"},
+            **kwargs,
+        )
+
+    def refresh_member(self, directory: Path, name: str) -> None:
+        manifest_path = directory / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        raw = (directory / name).read_bytes()
+        entry = next(item for item in manifest["files"] if item["path"] == name)
+        entry.update(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw))
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    def replace_records(self, directory: Path, rows: list[dict[str, object]]) -> None:
+        payload = "".join(json.dumps(row, allow_nan=False) + "\n" for row in rows).encode("utf-8")
+        (directory / "records.jsonl.gz").write_bytes(gzip.compress(payload, mtime=0))
+        self.refresh_member(directory, "records.jsonl.gz")
+
+    def replace_archive(self, directory: Path, members: list[tuple[tarfile.TarInfo, bytes]]) -> None:
+        with tarfile.open(directory / "source-labels.tar.gz", "w|gz") as archive:
+            for member, raw in members:
+                archive.addfile(member, io.BytesIO(raw) if member.isfile() else None)
+        self.refresh_member(directory, "source-labels.tar.gz")
+
+    def test_package_root_links_are_rejected_before_resolving_public_inputs(self) -> None:
+        from training import coverage
+
+        self.write_scene(0)
+        self.write_scene(1)
+        dataset = self.import_dataset()
+        alias = self.root / "alias"
+        original_exists = Path.exists
+        original_lstat = Path.lstat
+        original_resolve = Path.resolve
+        for mode, attributes in (
+            (stat.S_IFLNK, 0),
+            (stat.S_IFDIR, stat.FILE_ATTRIBUTE_REPARSE_POINT),
+        ):
+            with self.subTest(mode=mode, attributes=attributes):
+                def exists(path: Path) -> bool:
+                    return path == alias / "manifest.json" or original_exists(path)
+
+                def lstat(path: Path) -> object:
+                    if path == alias:
+                        return SimpleNamespace(st_mode=mode, st_file_attributes=attributes)
+                    return original_lstat(path)
+
+                def resolve(path: Path, *args: object, **kwargs: object) -> Path:
+                    if path == alias:
+                        return dataset.directory
+                    return original_resolve(path, *args, **kwargs)
+
+                with (
+                    mock.patch.object(Path, "exists", exists),
+                    mock.patch.object(Path, "lstat", lstat),
+                    mock.patch.object(Path, "resolve", resolve),
+                ):
+                    with self.assertRaisesRegex(legacy.LegacyValidationError, "symbolic links/junctions"):
+                        legacy.load_legacy_trajectory(alias)
+                    output = self.root / "coverage.json"
+                    with self.assertRaisesRegex(legacy.LegacyValidationError, "symbolic links/junctions"):
+                        coverage.write_coverage_report(alias, output)
+                    self.assertFalse(output.exists())
 
     def test_numeric_order_gaps_and_nonuniform_intervals(self) -> None:
         self.write_scene(10, offset_s=0.75)
@@ -760,6 +830,394 @@ class LegacyTests(unittest.TestCase):
         self.assertIn("output is locked", stderr.getvalue())
         self.assertIn(str(output), stderr.getvalue())
         self.assertTrue(output.exists())
+
+    def test_dataset_import_retains_every_frozen_tail_row_and_recomputes_default_analysis(self) -> None:
+        from training.trajectories import iter_rows
+
+        self.write_scene(0)
+        for source_id in range(1, 35):
+            self.write_scene(source_id, scene=self.scene(10))
+        original = legacy.load_legacy_trajectory(self.labels)
+        info = self.import_dataset(metadata={"unknown_metadata": {"kept": [True, "原始"]}})
+        rows = list(iter_rows(info.directory, expected_kind="legacy"))
+        packaged = legacy.load_legacy_trajectory(info.directory)
+        complete = legacy.load_legacy_trajectory(info.directory, trim_frozen_tail=False)
+
+        self.assertEqual(info.record_count, 35)
+        self.assertEqual([row["source_id"] for row in rows], list(range(35)))
+        self.assertEqual(rows[-1]["continuity"]["break_reasons"], ["end_of_source"])
+        self.assertEqual(packaged.filtered_tail_samples, 33)
+        self.assertEqual(packaged.snapshots, original.snapshots)
+        self.assertEqual(packaged.samples, original.samples)
+        self.assertEqual(packaged.continuous_intervals, original.continuous_intervals)
+        self.assertEqual(len(complete.samples), 35)
+        self.assertEqual(complete.filtered_tail_samples, 0)
+        before = legacy.summarize_legacy_trajectory(original)
+        after = legacy.summarize_legacy_trajectory(packaged)
+        before.pop("source_directory")
+        after.pop("source_directory")
+        self.assertEqual(after, before)
+        self.assertFalse(info.manifest["capabilities"]["supervised_training"])
+        self.assertFalse(info.manifest["capabilities"]["executed_actions"])
+        self.assertEqual(info.manifest["metadata"]["unknown_metadata"], {"kept": [True, "原始"]})
+        summary = json.loads((info.directory / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["raw_samples"], 35)
+        self.assertEqual(summary["filtered_tail_samples"], 33)
+        self.assertTrue(summary["heuristics"]["trim_frozen_tail"])
+
+    def test_dataset_keeps_original_bytes_unknown_types_and_nanosecond_clock_offline(self) -> None:
+        from training.trajectories import iter_rows
+
+        scene = dict(self.scene(), future={"nested": [None, True, 1, 1.0, "原始字段"]})
+        path = self.write_scene(0, scene=scene)
+        path.write_bytes(b"\xef\xbb\xbf" + json.dumps(scene, ensure_ascii=False, indent=2).encode("utf-8") + b"\r\n")
+        ns = 1_720_000_000_000_000_100
+        os.utime(path, ns=(ns, ns))
+        self.write_scene(1)
+        originals = {item.name: (item.read_bytes(), item.stat().st_mtime_ns) for item in self.labels.iterdir()}
+        expected = legacy.load_legacy_trajectory(self.labels)
+        info = self.import_dataset()
+        rows = list(iter_rows(info.directory, expected_kind="legacy"))
+        with tarfile.open(info.directory / "source-labels.tar.gz", "r|gz") as archive:
+            names = []
+            for member in archive:
+                names.append(member.name)
+                self.assertTrue(member.isfile())
+                self.assertEqual(Path(member.name).name, member.name)
+                with archive.extractfile(member) as stream:
+                    raw = stream.read()
+                self.assertEqual(raw, originals[member.name][0])
+                row = next(row for row in rows if row["source_file"] == member.name)
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), row["source_sha256"])
+                self.assertEqual(row["source_mtime_ns"], originals[member.name][1])
+            self.assertEqual(set(names), set(originals))
+        self.assertEqual(rows[0]["observed"], scene)
+        self.assertIs(type(rows[0]["observed"]["future"]["nested"][1]), bool)
+        self.assertIs(type(rows[0]["observed"]["future"]["nested"][2]), int)
+        self.assertIs(type(rows[0]["observed"]["future"]["nested"][3]), float)
+        shutil.rmtree(self.root / "thdataset")
+        actual = legacy.load_legacy_trajectory(info.directory)
+        self.assertEqual(actual.source, info.directory)
+        self.assertEqual(actual.snapshots, expected.snapshots)
+        self.assertEqual(actual.samples, expected.samples)
+
+    def test_dataset_respects_analysis_options_and_keeps_invalid_source_clocks_unknown(self) -> None:
+        self.write_scene(0, scene=self.scene(0), offset_s=0)
+        self.write_scene(1, scene=self.scene(200), offset_s=2)
+        self.write_scene(2, scene=self.scene(200), offset_s=2.125)
+        invalid = self.write_scene(3, scene=self.scene(201))
+        os.utime(invalid, ns=(0, 0))
+        info = self.import_dataset()
+        options = {"trim_frozen_tail": False, "teleport_distance": 250.0, "max_interval_s": 3.0}
+        source = legacy.load_legacy_trajectory(self.labels, **options)
+        packaged = legacy.load_legacy_trajectory(info.directory, **options)
+        self.assertEqual(packaged.snapshots, source.snapshots)
+        self.assertEqual(packaged.samples, source.samples)
+        self.assertTrue(packaged.samples[0].usable)
+        self.assertIsNone(packaged.snapshots[-1].source_mtime_ns)
+        self.assertIsNone(packaged.snapshots[-1].estimated_time_s)
+        self.assertIn("invalid_mtime:", packaged.snapshots[-1].clock_issue)
+        self.assertIn("invalid_mtime", packaged.samples[-2].break_reasons)
+
+    def test_dataset_annotations_are_recomputed_and_cannot_claim_actions(self) -> None:
+        from training.trajectories import iter_rows
+
+        self.write_scene(0)
+        self.write_scene(1)
+        info = self.import_dataset()
+        original = list(iter_rows(info.directory, expected_kind="legacy"))
+        forged = copy.deepcopy(original)
+        forged[0]["weak_annotation"]["delta_player"] = [999, 999]
+        forged[0]["next_player"] = [999, 999]
+        forged[0]["continuity"]["usable_for_weak_waypoint"] = False
+        self.replace_records(info.directory, forged)
+        self.assertEqual(legacy.to_row(legacy.load_legacy_trajectory(info.directory).samples[0]), original[0])
+        for changes in (
+            {"is_action_label": True}, {"is_action_label": 0}, {"supervision": "strong"},
+            {"kind": "executed_action"}, {"action": 1},
+        ):
+            with self.subTest(changes=changes):
+                forged = copy.deepcopy(original)
+                forged[0]["weak_annotation"].update(changes)
+                self.replace_records(info.directory, forged)
+                with self.assertRaises(legacy.LegacyValidationError):
+                    legacy.load_legacy_trajectory(info.directory)
+
+    def test_dataset_rejects_duplicate_or_unordered_source_ids(self) -> None:
+        from training.trajectories import iter_rows
+
+        self.write_scene(0)
+        self.write_scene(1)
+        info = self.import_dataset()
+        original = list(iter_rows(info.directory, expected_kind="legacy"))
+        for order in ((0, 0), (1, 0)):
+            with self.subTest(order=order):
+                rows = [copy.deepcopy(original[index]) for index in order]
+                for index, row in enumerate(rows):
+                    row["sample_id"] = index
+                self.replace_records(info.directory, rows)
+                with self.assertRaisesRegex(legacy.LegacyValidationError, "strictly increasing and unique"):
+                    legacy.load_legacy_trajectory(info.directory)
+
+    def test_dataset_rejects_wrong_row_field_types_unsafe_names_and_clock_metadata(self) -> None:
+        from training.trajectories import iter_rows
+
+        self.write_scene(0)
+        self.write_scene(1)
+        info = self.import_dataset()
+        original = list(iter_rows(info.directory, expected_kind="legacy"))
+        changes = (
+            {"sample_id": True}, {"sample_id": 1}, {"source_id": True}, {"source_id": 0.0},
+            {"schema_version": True}, {"schema": "memory"}, {"time_basis": "game_frames"},
+            {"source_file": "../th10-fsl_0.json"}, {"source_file": r"..\th10-fsl_0.json"},
+            {"source_file": "C:th10-fsl_0.json"}, {"source_file": "th10-fsl_1.json"},
+            {"source_sha256": "no hash"}, {"scene_sha256": "g" * 64},
+            {"observed": dict(self.scene(), player=[True, 400])},
+            {"source_mtime_ns": True}, {"source_mtime_ns": 1.0}, {"source_mtime_ns": 0},
+            {"estimated_time_s": True}, {"estimated_time_s": "yesterday"}, {"estimated_time_s": 1.0},
+            {"source_mtime_ns": None}, {"clock_issue": "invalid_mtime: forged"},
+            {"source_mtime_ns": None, "estimated_time_s": None, "clock_issue": False},
+            {"next_source_id": True}, {"next_player": [False, 0]}, {"elapsed_s": True},
+            {"elapsed_s": -1}, {"reward": 1},
+        )
+        for change in changes:
+            with self.subTest(change=change):
+                rows = copy.deepcopy(original)
+                rows[0].update(change)
+                self.replace_records(info.directory, rows)
+                with self.assertRaises(legacy.LegacyValidationError):
+                    legacy.load_legacy_trajectory(info.directory)
+        for change in (
+            {"teleport_suspected": 0}, {"repeated_scene": None}, {"usable_for_weak_waypoint": 1},
+            {"break_reasons": [True]}, {"wall_clock_delta_s": True}, {"missing_ids": {}},
+            {"missing_ids": [{"start": True, "end": 2, "count": 2}]},
+        ):
+            with self.subTest(continuity=change):
+                rows = copy.deepcopy(original)
+                rows[0]["continuity"].update(change)
+                self.replace_records(info.directory, rows)
+                with self.assertRaises(legacy.LegacyValidationError):
+                    legacy.load_legacy_trajectory(info.directory)
+
+    def test_dataset_rejects_tampered_observed_even_after_outer_hash_is_refreshed(self) -> None:
+        from training.trajectories import iter_rows
+
+        self.write_scene(0, scene=dict(self.scene(), unknown=True))
+        info = self.import_dataset()
+        rows = list(iter_rows(info.directory, expected_kind="legacy"))
+        rows[0]["observed"]["unknown"] = 1
+        self.replace_records(info.directory, rows)
+        with self.assertRaisesRegex(legacy.LegacyValidationError, "canonical observed"):
+            legacy.load_legacy_trajectory(info.directory)
+        rows[0]["scene_sha256"] = hashlib.sha256(json.dumps(
+            rows[0]["observed"], sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("ascii")).hexdigest()
+        self.replace_records(info.directory, rows)
+        with self.assertRaisesRegex(legacy.LegacyValidationError, "source label scene_sha256 mismatch"):
+            legacy.load_legacy_trajectory(info.directory)
+
+    def test_dataset_archive_rejects_missing_extra_duplicate_links_and_unsafe_members(self) -> None:
+        path = self.write_scene(0)
+        info = self.import_dataset()
+        raw = path.read_bytes()
+        regular = tarfile.TarInfo(path.name)
+        regular.size = len(raw)
+        for kind in ("missing", "extra", "duplicate", "symlink", "hardlink", "directory", "traversal", "absolute", "backslash", "concatenated"):
+            with self.subTest(kind=kind):
+                members = [(copy.copy(regular), raw)]
+                if kind == "missing":
+                    members = []
+                elif kind in ("extra", "duplicate"):
+                    extra = copy.copy(regular)
+                    if kind == "extra":
+                        extra.name = "th10-fsl_999.json"
+                    members.append((extra, raw))
+                elif kind in ("symlink", "hardlink", "directory"):
+                    members[0][0].type = {
+                        "symlink": tarfile.SYMTYPE, "hardlink": tarfile.LNKTYPE, "directory": tarfile.DIRTYPE,
+                    }[kind]
+                    members[0][0].linkname = "outside.json"
+                    members[0][0].size = 0
+                elif kind in ("traversal", "absolute", "backslash"):
+                    members[0][0].name = {
+                        "traversal": "../" + path.name, "absolute": "/" + path.name,
+                        "backslash": "..\\" + path.name,
+                    }[kind]
+                self.replace_archive(info.directory, members)
+                if kind == "concatenated":
+                    hidden = io.BytesIO()
+                    with tarfile.open(fileobj=hidden, mode="w|gz") as archive:
+                        archive.addfile(regular, io.BytesIO(raw))
+                    with (info.directory / "source-labels.tar.gz").open("ab") as stream:
+                        stream.write(hidden.getvalue())
+                    self.refresh_member(info.directory, "source-labels.tar.gz")
+                with self.assertRaises(legacy.LegacyValidationError):
+                    legacy.load_legacy_trajectory(info.directory)
+
+    def test_dataset_archive_ignores_tar_mtime_but_rejects_corrupt_headers_and_gzip(self) -> None:
+        path = self.write_scene(0)
+        info = self.import_dataset()
+        expected_ns = path.stat().st_mtime_ns
+        raw = path.read_bytes()
+        member = tarfile.TarInfo(path.name)
+        member.size = len(raw)
+        member.mtime = -123
+        self.replace_archive(info.directory, [(member, raw)])
+        self.assertEqual(legacy.load_legacy_trajectory(info.directory).snapshots[0].source_mtime_ns, expected_ns)
+        archive = info.directory / "source-labels.tar.gz"
+        valid = archive.read_bytes()
+        uncompressed = gzip.decompress(valid)
+        end = 512 + ((len(raw) + 511) // 512) * 512
+        damaged = bytearray(uncompressed)
+        damaged[end:end + 512] = b"broken header" + b"\x00" * (512 - len(b"broken header"))
+        for contents in (gzip.compress(damaged, mtime=0), valid[:-4], b"not gzip"):
+            with self.subTest(contents=contents[:20]):
+                archive.write_bytes(contents)
+                self.refresh_member(info.directory, archive.name)
+                with self.assertRaisesRegex(legacy.LegacyValidationError, "cannot read source_labels"):
+                    legacy.load_legacy_trajectory(info.directory)
+
+    def test_dataset_archive_checks_both_raw_hash_and_parsed_scene(self) -> None:
+        from training.trajectories import iter_rows
+
+        path = self.write_scene(0)
+        info = self.import_dataset()
+        rows = list(iter_rows(info.directory, expected_kind="legacy"))
+        original = copy.deepcopy(rows)
+        for raw, expected in (
+            (json.dumps(self.scene(999)).encode("utf-8"), "source label scene_sha256"),
+            (b"broken JSON", "cannot read scene"),
+            (b'{"player":[0,400],"player":[1,400]}', "duplicate JSON key"),
+        ):
+            with self.subTest(raw=raw):
+                self.replace_records(info.directory, original)
+                member = tarfile.TarInfo(path.name)
+                member.size = len(raw)
+                self.replace_archive(info.directory, [(member, raw)])
+                with self.assertRaisesRegex(legacy.LegacyValidationError, "source_sha256 mismatch"):
+                    legacy.load_legacy_trajectory(info.directory)
+                rows = copy.deepcopy(original)
+                rows[0]["source_sha256"] = hashlib.sha256(raw).hexdigest()
+                self.replace_records(info.directory, rows)
+                with self.assertRaisesRegex(legacy.LegacyValidationError, expected):
+                    legacy.load_legacy_trajectory(info.directory)
+
+    def test_dataset_requires_source_archive_and_preserves_kind_boundary(self) -> None:
+        from training.trajectories import open_trajectory_text
+
+        self.write_scene(0)
+        info = self.import_dataset()
+        with self.assertRaisesRegex(ValueError, "expected memory dataset"):
+            with open_trajectory_text(info.directory, expected_kind="memory"):
+                self.fail("legacy dataset was opened as memory")
+        manifest_path = info.directory / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        archive = next(item for item in manifest["files"] if item["role"] == "source_labels")
+        archive["role"] = "analysis"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(legacy.LegacyValidationError, "exactly one source_labels"):
+            legacy.load_legacy_trajectory(info.directory)
+
+    def test_dataset_metadata_cannot_replace_provenance_and_is_never_training_authority(self) -> None:
+        self.write_scene(0)
+        for field, value in (
+            ("source_directory", "fake"), ("source_labels", "outside.tar.gz"),
+            ("time_basis", "game_frames"), ("raw_samples", 0),
+            ("training_eligible", True), ("analysis_heuristics", {}), ("supervision", "actions"),
+        ):
+            with self.subTest(field=field):
+                output = self.root / field
+                with self.assertRaisesRegex(ValueError, "protected source fields"):
+                    legacy.import_legacy_dataset(
+                        self.labels, output, producer={"kind": "legacy", "name": "fixture"},
+                        metadata={field: value},
+                    )
+                self.assertFalse(output.exists())
+        info = self.import_dataset()
+        manifest_path = info.directory / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["metadata"].update(source_directory="Z:/missing", training_eligible=True, supervision="actions")
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        trajectory = legacy.load_legacy_trajectory(info.directory)
+        self.assertEqual(trajectory.source, info.directory)
+        self.assertIsNone(legacy.to_row(trajectory.samples[0])["weak_annotation"])
+        manifest["capabilities"]["supervised_training"] = True
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(legacy.LegacyValidationError, "capability"):
+            legacy.load_legacy_trajectory(info.directory)
+
+    def test_dataset_import_rejects_source_content_or_clock_drift_before_archiving(self) -> None:
+        path = self.write_scene(0)
+        raw = path.read_bytes()
+        ns = path.stat().st_mtime_ns
+        original_read = legacy._read_label_bytes
+        for kind in ("bytes", "mtime"):
+            with self.subTest(kind=kind):
+                path.write_bytes(raw)
+                os.utime(path, ns=(ns, ns))
+                reads = 0
+
+                def drifting_read(current: Path) -> tuple[bytes, os.stat_result]:
+                    nonlocal reads
+                    reads += 1
+                    if reads == 2:
+                        if kind == "bytes":
+                            path.write_bytes(json.dumps(self.scene(999)).encode("utf-8"))
+                        changed_ns = ns if kind == "bytes" else ns + 125_000_000
+                        os.utime(path, ns=(changed_ns, changed_ns))
+                    return original_read(current)
+
+                output = self.root / kind
+                with mock.patch.object(legacy, "_read_label_bytes", drifting_read):
+                    with self.assertRaisesRegex(legacy.LegacyValidationError, "source changed"):
+                        self.import_dataset(kind)
+                self.assertFalse(output.exists())
+
+    def test_dataset_import_detects_late_source_changes_and_attachment_hash_failures(self) -> None:
+        from training.trajectories import DatasetWriter
+
+        path = self.write_scene(0)
+        raw, ns = path.read_bytes(), path.stat().st_mtime_ns
+        original_add = DatasetWriter.add_attachment
+        for kind in ("late_bytes", "added_label", "hash_failure"):
+            with self.subTest(kind=kind):
+                path.write_bytes(raw)
+                os.utime(path, ns=(ns, ns))
+                added = self.labels / "th10-fsl_1.json"
+
+                def fail_or_change(writer: DatasetWriter, name: str, *, role: str) -> None:
+                    if kind == "hash_failure" and role == "source_labels":
+                        raise ValueError("attachment hash failed")
+                    original_add(writer, name, role=role)
+                    if role == "analysis":
+                        if kind == "late_bytes":
+                            path.write_bytes(b"changed after archive")
+                        elif kind == "added_label":
+                            added.write_bytes(raw)
+
+                with mock.patch.object(DatasetWriter, "add_attachment", fail_or_change):
+                    with self.assertRaisesRegex(ValueError, "source.*changed|attachment hash failed"):
+                        self.import_dataset(kind)
+                self.assertFalse((self.root / kind).exists())
+                added.unlink(missing_ok=True)
+
+    def test_dataset_import_refuses_existing_output_and_label_directory_destinations(self) -> None:
+        self.write_scene(0)
+        info = self.import_dataset()
+        before = {path.name: path.read_bytes() for path in info.directory.iterdir()}
+        with self.assertRaises(FileExistsError):
+            self.import_dataset()
+        self.assertEqual(before, {path.name: path.read_bytes() for path in info.directory.iterdir()})
+        with self.assertRaisesRegex(ValueError, "outside the source"):
+            legacy.import_legacy_dataset(
+                self.labels, self.labels / "dataset", producer={"kind": "legacy", "name": "fixture"},
+            )
+        self.assertFalse((self.labels / "dataset").exists())
+        with self.assertRaisesRegex(legacy.LegacyValidationError, "original source labels"):
+            legacy.import_legacy_dataset(
+                info.directory, self.root / "copy", producer={"kind": "legacy", "name": "fixture"},
+            )
+        self.assertFalse((self.root / "copy").exists())
 
     def test_invalid_source_cli_fails_before_creating_output(self) -> None:
         path = self.write_scene(0)

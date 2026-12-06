@@ -9,6 +9,7 @@ include/auto_th10/  Public C API
 src/                Win32 process, memory, and input implementation
 python/auto_th10/   Python extension and higher-level interface
 training/           Data collection, training, and evaluation entry points
+data/trajectories/  Reusable trajectory datasets and their storage contract
 tests/              C and Python tests
 ```
 
@@ -122,7 +123,11 @@ other tools.
 
 See [training/README.md — Running the agent](./training/README.md#running-the-agent)
 for entry points, a short smoke run, TensorBoard, checkpoints, and resuming training.
-These commands require a verified game executable already running in a stage entered by hand.
+Collection and online training require a verified game executable already running
+in a stage entered by hand. Dataset import, verification, coverage analysis and
+offline pretraining do not open the game. Reusable datasets live in
+[`data/trajectories/`](./data/trajectories/README.md); its README defines the package
+format and import/selection commands.
 
 ## Game Files
 

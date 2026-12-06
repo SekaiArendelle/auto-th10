@@ -1,13 +1,15 @@
-"""Records complete trajectories, one JSON object per transition.
+"""Record scripted memory trajectories with unchanged schema-2 transition rows.
 
-The versioned shape lives in `dataset.py`. Each row carries the observation used
-to choose the action and the observation that resulted, including all objects in
-the memory snapshot.
-
-Rows go to runs/<timestamp>.jsonl; runs/ is ignored by Git.
+By default, data/trajectories/<timestamp>-<policy>/ is an exclusive dataset package
+with a manifest and compressed records. --dataset chooses another directory;
+--out retains exclusive bare JSONL output. Producer metadata identifies a script,
+without claiming its decisions are verified expert labels.
 """
 
 import argparse
+from contextlib import ExitStack
+import hashlib
+import inspect
 import json
 import pathlib
 import time
@@ -18,7 +20,7 @@ from . import dataset
 from .loop import Step, run_episodes
 from .policy import POLICIES
 
-DEFAULT_DIRECTORY = pathlib.Path("runs")
+DEFAULT_DIRECTORY = pathlib.Path("data/trajectories")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -39,11 +41,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="optional decisions per episode; by default record the complete run",
     )
-    parser.add_argument(
-        "--out",
-        type=pathlib.Path,
-        default=None,
-        help="where to write; defaults to runs/<timestamp>.jsonl",
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument(
+        "--dataset", type=pathlib.Path, default=None, metavar="DIR",
+        help="new dataset directory; defaults to data/trajectories/<timestamp>-<policy>/",
+    )
+    output.add_argument(
+        "--out", type=pathlib.Path, default=None, metavar="FILE",
+        help="write an exclusive bare schema-2 JSONL file instead of a package",
     )
     return parser
 
@@ -60,19 +65,33 @@ def main(argv: list[str] | None = None) -> int:
             "--max-steps requires a single episode; a capped run cannot be "
             "restarted as an independent trajectory"
         )
-    output = args.out or DEFAULT_DIRECTORY / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
-    output.parent.mkdir(parents=True, exist_ok=True)
+    output = args.out or args.dataset or (
+        DEFAULT_DIRECTORY / f"{time.strftime('%Y%m%d-%H%M%S')}-{args.policy}"
+    )
     policy = POLICIES[args.policy]()
     settings = Settings.for_episodes(args.episodes)
     written = 0
 
-    with output.open("x", encoding="utf-8") as stream, Th10Env(settings=settings) as env:
+    with ExitStack() as stack:
+        if args.out is not None:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            stream = stack.enter_context(output.open("x", encoding="utf-8"))
+
+            def write_row(row: dict[str, object]) -> None:
+                stream.write(json.dumps(row, sort_keys=True, allow_nan=False) + "\n")
+        else:
+            from .trajectories import DatasetWriter
+
+            writer = stack.enter_context(DatasetWriter(
+                output, kind="memory", producer={"kind": "script", "name": args.policy},
+                metadata=_collection_metadata(args, policy),
+            ))
+            write_row = writer.write
+        env = stack.enter_context(Th10Env(settings=settings))
 
         def record(step: Step) -> None:
             nonlocal written
-            stream.write(
-                json.dumps(dataset.to_row(step), sort_keys=True, allow_nan=False) + "\n"
-            )
+            write_row(dataset.to_row(step))
             written += 1
 
         results = run_episodes(
@@ -84,6 +103,25 @@ def main(argv: list[str] | None = None) -> int:
     if incomplete:
         print(f"incomplete episode(s): {incomplete} (collection step limit reached)")
     return 0
+
+
+def _collection_metadata(args: argparse.Namespace, policy: object) -> dict[str, object]:
+    parameters = {
+        name: getattr(policy, name, parameter.default)
+        for name, parameter in inspect.signature(type(policy)).parameters.items()
+        if parameter.default is not inspect.Parameter.empty
+    }
+    digest = hashlib.sha256()
+    root = pathlib.Path(__file__).resolve().parent
+    for name in ("collect.py", "dataset.py", "loop.py", "policy.py", "dodging.py", "shooting.py"):
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update((root / name).read_bytes() + b"\0")
+    return {
+        "episodes": args.episodes,
+        "max_steps": args.max_steps,
+        "policy_parameters": parameters,
+        "source_sha256": digest.hexdigest(),
+    }
 
 
 if __name__ == "__main__":

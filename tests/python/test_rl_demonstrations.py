@@ -1,9 +1,11 @@
 import copy
+import gzip
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
+import warnings
 
 import numpy as np
 import torch
@@ -17,6 +19,7 @@ from training.rl import gym_env as gym_env_module
 from training.rl.actions import encode_action
 from training.rl.features import FeatureSpec
 from training.rl.gym_env import MemoryGymEnv
+from training.trajectories import DatasetWriter
 
 
 def trajectory(
@@ -292,6 +295,146 @@ class DemonstrationTests(unittest.TestCase):
                 self.write_rows(data)
                 with self.assertRaisesRegex(ValueError, message):
                     load_demonstrations(self.path, feature_spec=self.spec)
+
+    def test_directory_and_bare_gzip_preserve_exact_memory_samples(self) -> None:
+        self.write_steps(self.steps)
+        compressed = self.path.with_suffix(".jsonl.gz")
+        with gzip.open(compressed, "wt", encoding="utf-8") as stream:
+            stream.write(self.path.read_text(encoding="utf-8"))
+        directory = self.path.parent / "memory"
+        with DatasetWriter(directory, kind="memory", producer={"kind": "script", "name": "fixed"}) as writer:
+            for step in self.steps:
+                writer.write(to_row(step))
+        expected, _ = load_demonstrations_with_summary(self.path, feature_spec=self.spec)
+        expected_state = expected.state_dict(feature_size=self.spec.size)
+        for path in (compressed, directory):
+            with self.subTest(path=path):
+                actual, summary = load_demonstrations_with_summary(path, feature_spec=self.spec)
+                for name, value in actual.state_dict(feature_size=self.spec.size).items():
+                    if isinstance(value, torch.Tensor):
+                        self.assertTrue(torch.equal(value, expected_state[name]), name)
+                self.assertEqual(summary.transitions, 2)
+                self.assertEqual(summary.sources[0].path, path)
+
+    def test_truncated_bare_gzip_raises_value_error_with_source_path(self) -> None:
+        self.write_steps(self.steps)
+        compressed = self.path.with_suffix(".jsonl.gz")
+        compressed.write_bytes(gzip.compress(self.path.read_bytes())[:-8])
+        with self.assertRaises(ValueError) as error:
+            load_demonstrations_with_summary(compressed, feature_spec=self.spec)
+        self.assertIn(str(compressed), str(error.exception))
+        self.assertIn("end-of-stream", str(error.exception))
+
+    def test_legacy_package_is_rejected_before_encoding(self) -> None:
+        directory = self.path.parent / "legacy"
+        with DatasetWriter(directory, kind="legacy", producer={"kind": "legacy", "name": "test"}) as writer:
+            writer.write({"schema": "auto_th10.legacy_trajectory", "schema_version": 1})
+        with (
+            mock.patch("training.demonstrations.MemoryFeatureEncoder.encode") as encode,
+            self.assertRaisesRegex(ValueError, "expected memory dataset, found legacy"),
+        ):
+            load_demonstrations_with_summary(directory, feature_spec=self.spec)
+        encode.assert_not_called()
+
+    def test_package_still_requires_strict_memory_snapshot_validation(self) -> None:
+        directory = self.path.parent / "invalid-memory"
+        row = to_row(self.steps[0])
+        row["observation"]["enemy_bullets"][0].pop("dx")
+        with DatasetWriter(directory, kind="memory", producer={"kind": "script", "name": "test"}) as writer:
+            writer.write(row)
+        with self.assertRaisesRegex(ValueError, "missing.*dx"):
+            load_demonstrations_with_summary(directory, feature_spec=self.spec)
+
+    def test_package_validates_attachment_hashes_and_counts_before_encoding(self) -> None:
+        for fault in ("attachment", "count"):
+            with self.subTest(fault=fault):
+                directory = self.path.parent / fault
+                with DatasetWriter(directory, kind="memory", producer={"kind": "script", "name": "test"}) as writer:
+                    writer.write(to_row(self.steps[0]))
+                    (writer.staging_path / "notes.txt").write_text("original", encoding="utf-8")
+                    writer.add_attachment("notes.txt", role="notes")
+                if fault == "attachment":
+                    (directory / "notes.txt").write_text("tampered", encoding="utf-8")
+                else:
+                    manifest_path = directory / "manifest.json"
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    manifest["record_count"] += 1
+                    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                with (
+                    mock.patch("training.demonstrations.MemoryFeatureEncoder.encode") as encode,
+                    self.assertRaises(ValueError),
+                ):
+                    load_demonstrations_with_summary(directory, feature_spec=self.spec)
+                encode.assert_not_called()
+
+    def test_ordered_sources_reset_episode_bomb_and_movement_histories(self) -> None:
+        groups = (
+            trajectory([Action.RIGHT | Action.BOMB, Action.RIGHT], [2, 3], terminal=False),
+            trajectory([Action.LEFT, Action.LEFT], [4, 0]),
+            trajectory([Action.SHOOT], [1], terminal=False),
+        )
+        paths = []
+        expected = []
+        for index, steps in enumerate(groups):
+            path = self.path.parent / f"source-{index}.jsonl"
+            path.write_text("".join(json.dumps(to_row(step)) + "\n" for step in steps), encoding="utf-8")
+            paths.append(path)
+            local, _ = load_demonstrations_with_summary(path, feature_spec=self.spec)
+            expected.append(local.state_dict(feature_size=self.spec.size)["features"])
+        # Loading sources must append directly, without feature tensor round trips.
+        with (
+            mock.patch("training.demonstrations.DaggerBuffer.state_dict", side_effect=AssertionError("tensor copy")),
+            mock.patch("training.demonstrations.DaggerBuffer.from_state_dict", side_effect=AssertionError("tensor copy")),
+        ):
+            buffer, summary = load_demonstrations_with_summary(tuple(paths), feature_spec=self.spec)
+        state = buffer.state_dict(feature_size=self.spec.size)
+        self.assertTrue(torch.equal(state["features"], torch.cat(expected)))
+        self.assertEqual(state["episode_frames"].tolist(), [2, 5, 4, 4, 1])
+        self.assertEqual(state["truncated"].tolist(), [False, True, False, False, True])
+        self.assertEqual(state["terminated"].tolist(), [False, False, False, True, False])
+        self.assertEqual(summary.incomplete_episodes, (0, 2))
+        self.assertEqual(summary.episodes, 3)
+        self.assertEqual(summary.completed_episodes, 1)
+        self.assertEqual([item.incomplete_episodes for item in summary.sources], [(0,), (), (0,)])
+        with warnings.catch_warnings(record=True) as reports:
+            warnings.simplefilter("always")
+            load_demonstrations(paths, feature_spec=self.spec)
+        self.assertEqual(len(reports), 2)
+        for report, path in zip(reports, (paths[0], paths[2]), strict=True):
+            self.assertIn(f"episode 0 in {path}", str(report.message))
+
+    def test_multiple_sources_share_capacity_and_report_final_source_retention(self) -> None:
+        paths = []
+        for index, count in enumerate((3, 3, 1)):
+            path = self.path.parent / f"source-{index}.jsonl"
+            steps = trajectory([Action.RIGHT] * count, [1] * count)
+            path.write_text("".join(json.dumps(to_row(step)) + "\n" for step in steps), encoding="utf-8")
+            paths.append(path)
+        buffer, summary = load_demonstrations_with_summary(paths, feature_spec=self.spec, capacity=4)
+        self.assertEqual(len(buffer), 4)
+        self.assertEqual(summary.transitions, 7)
+        self.assertEqual(summary.retained_samples, 4)
+        self.assertEqual(summary.discarded_samples, 3)
+        self.assertEqual([item.transitions for item in summary.sources], [3, 3, 1])
+        self.assertEqual([item.retained_samples for item in summary.sources], [0, 3, 1])
+        self.assertEqual(buffer.state_dict(feature_size=self.spec.size)["episode_frames"].tolist(), [1, 2, 3, 1])
+        with self.assertWarnsRegex(UserWarning, "retained 4 of 7.*evicted 3") as report:
+            load_demonstrations(paths, feature_spec=self.spec, capacity=4)
+        for path, retained in zip(paths, (0, 3, 1), strict=True):
+            self.assertIn(f"{path}: {retained}/", str(report.warning))
+
+    def test_source_boundaries_do_not_relax_internal_continuity_checks(self) -> None:
+        self.write_steps(self.steps)
+        second = self.path.parent / "second.jsonl"
+        invalid = trajectory([Action.LEFT], [1], terminal=False)
+        invalid += trajectory([Action.RIGHT], [1], episode=1)
+        second.write_text("".join(json.dumps(to_row(step)) + "\n" for step in invalid), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "terminal previous episode") as error:
+            load_demonstrations_with_summary([self.path, second], feature_spec=self.spec)
+        self.assertIn(f"{second}:2:", str(error.exception))
+        for paths in ([], ["not-a-path"], {self.path}):
+            with self.subTest(paths=paths), self.assertRaises((TypeError, ValueError)):
+                load_demonstrations_with_summary(paths, feature_spec=self.spec)
 
     def test_loading_is_read_only(self) -> None:
         self.write_steps(self.steps)

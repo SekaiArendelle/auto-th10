@@ -2,10 +2,12 @@
 
 import contextlib
 import copy
+import gzip
 import io
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -14,7 +16,7 @@ import unittest
 from unittest import mock
 
 from training import coverage
-from training.legacy import load_legacy_trajectory
+from training.legacy import import_legacy_dataset, load_legacy_trajectory
 
 
 class CoverageTests(unittest.TestCase):
@@ -363,6 +365,104 @@ class CoverageTests(unittest.TestCase):
             coverage.main(["--legacy", str(self.source), "--out", str(output)])
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("refusing to overwrite", stderr.getvalue())
+
+    def test_memory_dataset_and_bare_gzip_keep_the_same_geometry_diagnostics(self) -> None:
+        from training.trajectories import DatasetWriter
+
+        scene = self.scene(-25, 240, bullets=17, enemies=2, lasers=1, resources=3)
+        self.write_scene(0, scene)
+        rows = [self.row(scene), self.row(self.scene(100, 20, bullets=129))]
+        rows[0]["future_metadata"] = {"unknown": [True, None]}
+        self.write_rows(rows)
+        expected = self.report()
+        compressed = self.root / "demo.jsonl.gz"
+        compressed.write_bytes(gzip.compress(self.demo.read_bytes(), mtime=0))
+        dataset = self.root / "memory-dataset"
+        with DatasetWriter(dataset, kind="memory", producer={"kind": "script", "name": "fixture"}) as writer:
+            for row in rows:
+                writer.write(row)
+        for baseline in (compressed, dataset):
+            with self.subTest(baseline=baseline):
+                actual = coverage.build_coverage_report(load_legacy_trajectory(self.source), baseline)
+                actual["demonstrations"].pop("path")
+                comparable = copy.deepcopy(expected)
+                comparable["demonstrations"].pop("path")
+                self.assertEqual(actual, comparable)
+        with self.assertRaisesRegex(ValueError, "demonstration input"):
+            coverage.write_coverage_report(self.source, dataset / "coverage.json", demonstrations=dataset)
+        self.assertFalse((dataset / "coverage.json").exists())
+
+    def test_packaged_legacy_coverage_survives_removal_of_original_source(self) -> None:
+        for source_id, x in enumerate((0, 1, 2, 2, 2)):
+            self.write_scene(source_id, self.scene(x))
+        self.write_rows([self.row(self.scene())])
+        expected = coverage.build_coverage_report(load_legacy_trajectory(self.source), self.demo)
+        package = self.root / "legacy-dataset"
+        import_legacy_dataset(self.source, package, producer={"kind": "legacy", "name": "fixture"})
+        shutil.rmtree(self.source)
+        actual = coverage.write_coverage_report(package, self.output, demonstrations=self.demo)
+        self.assertEqual(actual["legacy"]["raw_samples"], 5)
+        self.assertEqual(actual["legacy"]["retained_samples"], 3)
+        self.assertEqual(actual["legacy"]["filtered_tail_samples"], 2)
+        self.assertEqual(actual["legacy"].pop("source_directory"), str(package))
+        expected["legacy"].pop("source_directory")
+        self.assertEqual(actual, expected)
+        self.assertTrue(self.output.is_file())
+
+    def test_legacy_packages_and_rows_cannot_be_used_as_memory_demonstrations(self) -> None:
+        from training.legacy import to_row
+        from training.trajectories import iter_rows
+
+        self.write_scene(0, self.scene())
+        package = self.root / "legacy-dataset"
+        import_legacy_dataset(self.source, package, producer={"kind": "legacy", "name": "fixture"})
+        bare = self.root / "legacy.jsonl.gz"
+        row = to_row(load_legacy_trajectory(self.source).samples[0])
+        bare.write_bytes(gzip.compress((json.dumps(row) + "\n").encode("utf-8"), mtime=0))
+        for baseline in (package, bare):
+            with self.subTest(baseline=baseline):
+                with self.assertRaisesRegex(ValueError, "expected memory|schema_version 2"):
+                    coverage.build_coverage_report(load_legacy_trajectory(self.source), baseline)
+                with self.assertRaises(ValueError):
+                    list(iter_rows(baseline, expected_kind="memory"))
+        forged = self.row(self.scene())
+        forged["schema"] = "auto_th10.legacy_trajectory"
+        self.write_rows([forged])
+        with self.assertRaisesRegex(ValueError, "schema_version 2"):
+            self.report()
+
+    def test_compressed_demo_keeps_duplicate_key_and_line_location_validation(self) -> None:
+        self.write_scene(0, self.scene())
+        first = json.dumps(self.row(self.scene())) + "\n"
+        compressed = self.root / "demo.jsonl.gz"
+        compressed.write_bytes(gzip.compress(
+            (first + '{"schema_version":2,"schema_version":2}\n').encode("utf-8"), mtime=0,
+        ))
+        with self.assertRaisesRegex(ValueError, r"demo.jsonl.gz:2:.*duplicate JSON"):
+            coverage.build_coverage_report(load_legacy_trajectory(self.source), compressed)
+
+    def test_dataset_coverage_runs_in_a_fresh_process_without_training_imports(self) -> None:
+        from training.trajectories import DatasetWriter
+
+        self.write_scene(0, self.scene())
+        package, memory = self.root / "legacy-dataset", self.root / "memory-dataset"
+        import_legacy_dataset(self.source, package, producer={"kind": "legacy", "name": "fixture"})
+        with DatasetWriter(memory, kind="memory", producer={"kind": "script", "name": "fixture"}) as writer:
+            writer.write(self.row(self.scene()))
+        shutil.rmtree(self.source)
+        code = (
+            "import sys; from pathlib import Path; from training.coverage import write_coverage_report; "
+            "report = write_coverage_report(Path(sys.argv[1]), Path(sys.argv[2]), demonstrations=Path(sys.argv[3])); "
+            "assert report['comparison']['count_weighted_coverage'] == 1.0; "
+            "assert not any(name in sys.modules for name in "
+            "('auto_th10', 'numpy', 'torch', 'training.demonstrations', 'training.rl'))"
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", code, str(package), str(self.output), str(memory)],
+            cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(json.loads(self.output.read_text(encoding="utf-8"))["status"], "compared")
 
     def test_module_does_not_import_game_encoder_or_training_stack(self) -> None:
         completed = subprocess.run(

@@ -8,8 +8,11 @@ one preferred label; it provides no evidence that other movements were safe.
 import json
 import math
 import warnings
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TextIO
 
 import numpy as np
 
@@ -37,9 +40,10 @@ _RECT_FIELDS = _POINT_FIELDS | {"width", "height"}
 
 
 @dataclass(frozen=True, slots=True)
-class DemonstrationSummary:
-    """Source counts include rows evicted by the bounded aggregate."""
+class DemonstrationSourceSummary:
+    """Local episode identifiers and final retention for one ordered source."""
 
+    path: Path
     transitions: int
     retained_samples: int
     episodes: int
@@ -52,27 +56,70 @@ class DemonstrationSummary:
         return self.transitions - self.retained_samples
 
 
+@dataclass(frozen=True, slots=True)
+class DemonstrationSummary:
+    """Counts include evictions; multi-source incomplete IDs are global ordinals.
+
+    Single-source episode IDs retain their original meaning. ``sources`` always
+    reports local IDs alongside paths, including when several files start at 0.
+    """
+
+    transitions: int
+    retained_samples: int
+    episodes: int
+    completed_episodes: int
+    incomplete_episodes: tuple[int, ...]
+    frames: int
+    sources: tuple[DemonstrationSourceSummary, ...] = ()
+
+    @property
+    def discarded_samples(self) -> int:
+        return self.transitions - self.retained_samples
+
+
+def fingerprint_inputs(paths: Sequence[Path]) -> dict[Path, str]:
+    """Capture input identities before loading, preserving package fingerprints."""
+    from .trajectories import dataset_fingerprint
+
+    return {path: dataset_fingerprint(path) for path in paths}
+
+
+def verify_input_fingerprints(fingerprints: Mapping[Path, str]) -> None:
+    """Reject changes across the entire load, including earlier selected sources."""
+    from .trajectories import dataset_fingerprint
+
+    for path, expected in fingerprints.items():
+        if dataset_fingerprint(path) != expected:
+            raise ValueError(f"{path}: input changed during loading")
+
+
 def load_demonstrations(
-    path: Path,
+    path: Path | Sequence[Path],
     *,
     feature_spec: FeatureSpec,
     capacity: int = 100_000,
 ) -> DaggerBuffer:
-    """Load schema-2 JSONL, reporting a capped final episode or buffer eviction."""
+    """Load memory packages/JSONL/GZ in source order, reporting partials/evictions."""
     buffer, summary = load_demonstrations_with_summary(
         path, feature_spec=feature_spec, capacity=capacity
     )
-    if summary.incomplete_episodes:
-        warnings.warn(
-            f"incomplete final episode {summary.incomplete_episodes[0]} in {path}; "
-            "its recorded prefix is usable for supervision",
-            UserWarning,
-            stacklevel=2,
-        )
+    for source in summary.sources:
+        if source.incomplete_episodes:
+            warnings.warn(
+                f"incomplete final episode {source.incomplete_episodes[0]} in {source.path}; "
+                "its recorded prefix is usable for supervision",
+                UserWarning,
+                stacklevel=2,
+            )
     if summary.discarded_samples:
         warnings.warn(
             f"demonstration capacity retained {summary.retained_samples} of "
-            f"{summary.transitions} transitions from {path}",
+            f"{summary.transitions} transitions from {path}; "
+            f"evicted {summary.discarded_samples} samples; "
+            "sources (retained/total): " + "; ".join(
+                f"{source.path}: {source.retained_samples}/{source.transitions}"
+                for source in summary.sources
+            ),
             UserWarning,
             stacklevel=2,
         )
@@ -80,13 +127,69 @@ def load_demonstrations(
 
 
 def load_demonstrations_with_summary(
-    path: Path,
+    path: Path | Sequence[Path],
     *,
     feature_spec: FeatureSpec,
     capacity: int = 100_000,
 ) -> tuple[DaggerBuffer, DemonstrationSummary]:
-    """Return the aggregate and explicit source completeness/retention counts."""
+    """Append independent sources to one bounded aggregate in the supplied order.
+
+    Ordering files does not establish real chronology between recordings. Each
+    source reconstructs its own history and may end with one incomplete episode.
+    """
+    if isinstance(path, Path):
+        paths = (path,)
+    elif isinstance(path, Sequence) and not isinstance(path, (str, bytes)):
+        paths = tuple(path)
+    else:
+        raise TypeError("demonstrations must be a Path or an ordered sequence of Paths")
+    if not paths or any(not isinstance(source, Path) for source in paths):
+        raise ValueError("demonstrations require at least one Path")
     buffer = DaggerBuffer(capacity)
+    sources = [
+        _append_demonstrations(source, buffer=buffer, feature_spec=feature_spec)
+        for source in paths
+    ]
+    remaining = len(buffer)
+    for index in range(len(sources) - 1, -1, -1):
+        retained = min(remaining, sources[index].transitions)
+        sources[index] = replace(sources[index], retained_samples=retained)
+        remaining -= retained
+    incomplete = []
+    offset = 0
+    for source in sources:
+        if source.incomplete_episodes:
+            incomplete.append(
+                source.incomplete_episodes[0] if len(sources) == 1
+                else offset + source.episodes - 1
+            )
+        offset += source.episodes
+    return buffer, DemonstrationSummary(
+        transitions=sum(source.transitions for source in sources),
+        retained_samples=len(buffer),
+        episodes=offset,
+        completed_episodes=sum(source.completed_episodes for source in sources),
+        incomplete_episodes=tuple(incomplete),
+        frames=sum(source.frames for source in sources),
+        sources=tuple(sources),
+    )
+
+
+@contextmanager
+def _open_demonstration_text(path: Path) -> Iterator[TextIO]:
+    from .trajectories import open_trajectory_text
+
+    try:
+        with open_trajectory_text(path, expected_kind="memory") as stream:
+            yield stream
+    except EOFError as error:
+        raise ValueError(f"{path}: {error}") from error
+
+
+def _append_demonstrations(
+    path: Path, *, buffer: DaggerBuffer, feature_spec: FeatureSpec
+) -> DemonstrationSourceSummary:
+    """Stream one source into the shared buffer without serializing feature tensors."""
     encoder = MemoryFeatureEncoder(feature_spec)
     movement_choices = ActionSpec().movement_choices
     previous_episode: int | None = None
@@ -102,7 +205,7 @@ def load_demonstrations_with_summary(
     completed = 0
     total_frames = 0
 
-    with path.open("r", encoding="utf-8") as stream:
+    with _open_demonstration_text(path) as stream:
         for line_number, line in enumerate(stream, start=1):
             try:
                 raw = json.loads(
@@ -209,9 +312,10 @@ def load_demonstrations_with_summary(
         raise ValueError(f"{path}: no demonstration transitions")
     incomplete = () if pending.terminated else (previous_episode,)
     buffer.extend((replace(pending, truncated=not pending.terminated),))
-    return buffer, DemonstrationSummary(
+    return DemonstrationSourceSummary(
+        path=path,
         transitions=transitions,
-        retained_samples=len(buffer),
+        retained_samples=min(transitions, buffer.capacity),
         episodes=episodes,
         completed_episodes=completed,
         incomplete_episodes=incomplete,

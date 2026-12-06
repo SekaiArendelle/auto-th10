@@ -3,7 +3,7 @@
 Run ``python -m training.coverage --legacy PATH [--demonstrations JSONL]
 --out runs/coverage/report.json``. Legacy input uses its public trajectory loader
 and retained sample view, including its frozen-tail and continuity decisions.
-Demo JSONL is streamed one row at a time: schema 2 and the common geometry are
+Demo datasets, JSONL and JSONL.gz are streamed: schema 2 and the common geometry are
 validated, extra fields are allowed, and only ``observation`` is counted. This
 is a geometry projection reader, not validation for supervised training.
 
@@ -144,14 +144,17 @@ def _reject_constant(value: str) -> None:
 
 
 def _read_demonstrations(path: Path) -> _Counts:
+    from .trajectories import open_trajectory_text
+
     statistics = _Counts()
-    with path.open("r", encoding="utf-8") as stream:
+    with open_trajectory_text(path, expected_kind="memory") as stream:
         for line_number, line in enumerate(stream, 1):
             try:
                 row = json.loads(line, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
                 if (
                     not isinstance(row, dict) or type(row.get("schema_version")) is not int
                     or row["schema_version"] != 2
+                    or "schema" in row and row["schema"] != "auto_th10.memory_transition"
                 ):
                     raise ValueError("expected schema_version 2 demonstration geometry")
                 observation = _object(
@@ -265,7 +268,10 @@ def write_coverage_report(
             roots.add(trajectory.source.parent.parent)
     if any(target.is_relative_to(root) for root in roots):
         raise ValueError(f"{output}: output must be outside the legacy source directory")
-    if demonstrations is not None and target == demonstrations.resolve():
+    if demonstrations is not None and (
+        target == demonstrations.resolve()
+        or demonstrations.is_dir() and target.is_relative_to(demonstrations.resolve())
+    ):
         raise ValueError(f"{output}: output must not overwrite demonstration input")
     if output.exists() or output.is_symlink() or target.exists():
         raise FileExistsError(f"{output}: refusing to overwrite existing output")
@@ -289,8 +295,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m training.coverage",
         description="Offline geometry coverage only; not safety, policy skill, gradients, or a curriculum gate.",
     )
-    parser.add_argument("--legacy", type=Path, required=True, help="legacy label directory or dataset root")
-    parser.add_argument("--demonstrations", type=Path, help="schema-2 JSONL; omitted means no_baseline")
+    parser.add_argument("--legacy", type=Path, required=True, help="legacy label directory or trajectory dataset")
+    parser.add_argument("--demonstrations", type=Path, help="memory dataset, schema-2 JSONL or JSONL.gz; omitted means no_baseline")
     parser.add_argument("--out", type=Path, required=True, help="new report JSON outside the source directory")
     return parser
 

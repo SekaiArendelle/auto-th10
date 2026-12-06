@@ -1,7 +1,7 @@
-"""Pretrain with online DAgger, then fine-tune with on-policy PPO."""
+"""Seed from ordered independent memory datasets, then train with DAgger/PPO."""
 
 import argparse
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict
 from datetime import datetime
 import hashlib
@@ -19,7 +19,11 @@ import sys
 import torch
 from torch.utils.tensorboard import SummaryWriter
 
-from .demonstrations import load_demonstrations
+from .demonstrations import (
+    fingerprint_inputs,
+    load_demonstrations,
+    verify_input_fingerprints,
+)
 from .rl import (
     ActionSpec,
     ActorCritic,
@@ -167,8 +171,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="start a new experiment from weights, without restoring old training state",
     )
     parser.add_argument(
-        "--demonstrations", type=pathlib.Path, default=None, metavar="JSONL",
-        help="seed the aggregate with lossless schema-2 teacher transitions",
+        "--demonstrations", type=pathlib.Path, default=None, nargs="+", action="extend",
+        metavar="PATH",
+        help="seed from ordered memory dataset directories or JSONL/GZ; flag may repeat",
     )
     parser.add_argument(
         "--pause-on-exit", action=argparse.BooleanOptionalAction, default=True,
@@ -212,6 +217,10 @@ def main(argv: list[str] | None = None) -> int:
         if resume_checkpoint is None:
             _require_empty_checkpoint_dir(args.checkpoint_dir)
             checkpoint = None
+            input_hashes = fingerprint_inputs([
+                *_demonstration_paths(args.demonstrations),
+                *(() if args.initialize is None else (args.initialize,)),
+            ])
             if args.initialize is not None:
                 initial_checkpoint = load_checkpoint(args.initialize)
         else:
@@ -264,7 +273,6 @@ def main(argv: list[str] | None = None) -> int:
             model_spec = initial_checkpoint.model_spec
             model = initial_checkpoint.model
             model.train()
-        optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate)
         try:
             buffer = (
                 DaggerBuffer(args.buffer_capacity)
@@ -275,9 +283,11 @@ def main(argv: list[str] | None = None) -> int:
                     capacity=args.buffer_capacity,
                 )
             )
+            provenance = _source_provenance(args, input_hashes=input_hashes)
         except (OSError, ValueError, TypeError) as error:
             print(f"demonstrations were not loaded: {error}", file=sys.stderr)
             return 1
+        optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate)
         beta = args.beta
         iteration = 0
         dagger_completed = 0
@@ -319,7 +329,8 @@ def main(argv: list[str] | None = None) -> int:
     except (CheckpointError, ValueError, TypeError) as error:
         print(f"training was not resumed: {error}", file=sys.stderr)
         return 1
-    provenance = _source_provenance(args, checkpoint=checkpoint)
+    if checkpoint is not None:
+        provenance = _source_provenance(args, checkpoint=checkpoint)
     teacher = EvasiveTeacher(feature_spec=feature_spec)
     episode = 0
     episode_reward = 0.0
@@ -958,10 +969,33 @@ def _artifact_sha256(path: pathlib.Path | None) -> str | None:
     return digest.hexdigest()
 
 
+def _demonstration_paths(
+    path: pathlib.Path | Sequence[pathlib.Path] | None,
+) -> tuple[pathlib.Path, ...]:
+    return () if path is None else (path,) if isinstance(path, pathlib.Path) else tuple(path)
+
+
+def _demonstration_argument(
+    path: pathlib.Path | Sequence[pathlib.Path] | None,
+) -> str | list[str] | None:
+    paths = _demonstration_paths(path)
+    if not paths:
+        return None
+    return str(paths[0]) if len(paths) == 1 else [str(item) for item in paths]
+
+
 def _source_provenance(
-    args: argparse.Namespace, *, checkpoint: object | None = None
+    args: argparse.Namespace, *, checkpoint: object | None = None,
+    input_hashes: Mapping[pathlib.Path, str] | None = None,
 ) -> dict[str, object]:
-    """Fingerprint sources and preserve the input lineage across resumed sessions."""
+    """Record verified loaded inputs and preserve lineage across resumed sessions."""
+    if input_hashes is None:
+        input_hashes = fingerprint_inputs([
+            *_demonstration_paths(args.demonstrations),
+            *(() if args.initialize is None else (args.initialize,)),
+        ])
+    else:
+        verify_input_fingerprints(input_hashes)
     root = pathlib.Path(__file__).resolve().parent.parent
     digest = hashlib.sha256()
     for directory in ("training", "python/auto_th10", "src", "include"):
@@ -989,13 +1023,18 @@ def _source_provenance(
     history = [] if previous is None else list(previous.get("history", []))
     if previous is not None:
         history.append({key: value for key, value in previous.items() if key != "history"})
+    sources = [
+        {"path": str(path.resolve()), "sha256": input_hashes[path]}
+        for path in _demonstration_paths(args.demonstrations)
+    ]
     provenance = {
         "source_sha256": digest.hexdigest(),
         "git_commit": commit,
         "initialized_from": None if args.initialize is None else str(args.initialize),
-        "initialized_sha256": _artifact_sha256(args.initialize),
-        "demonstrations": None if args.demonstrations is None else str(args.demonstrations),
-        "demonstrations_sha256": _artifact_sha256(args.demonstrations),
+        "initialized_sha256": None if args.initialize is None else input_hashes[args.initialize],
+        "demonstrations": _demonstration_argument(args.demonstrations),
+        "demonstrations_sha256": sources[0]["sha256"] if len(sources) == 1 else None,
+        "sources": sources,
         "resumed_from": None if args.resume is None else str(
             _resume_checkpoint_path(args.checkpoint_dir, args.resume)
         ),
@@ -1005,7 +1044,10 @@ def _source_provenance(
         "history": history,
     }
     if previous is not None:
-        for name in ("initialized_from", "initialized_sha256", "demonstrations", "demonstrations_sha256"):
+        for name in (
+            "initialized_from", "initialized_sha256", "demonstrations",
+            "demonstrations_sha256", "sources",
+        ):
             provenance[name] = previous.get(name)
     return provenance
 
@@ -1156,7 +1198,7 @@ def _write_hyperparameters(writer: SummaryWriter, args: argparse.Namespace) -> N
         "reward_mode": args.reward_mode,
         "score_scale": args.score_scale,
         "initialize": None if args.initialize is None else str(args.initialize),
-        "demonstrations": None if args.demonstrations is None else str(args.demonstrations),
+        "demonstrations": _demonstration_argument(args.demonstrations),
     }
     writer.add_text(
         "run/hyperparameters",

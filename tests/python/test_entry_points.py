@@ -128,12 +128,104 @@ class CollectTests(unittest.TestCase):
         )
         self.assertEqual(snapshot["resources"], [{"x": 9.0, "y": 10.0}])
 
-    def test_rows_land_under_runs_by_default(self) -> None:
+    def test_datasets_land_under_data_trajectories_by_default(self) -> None:
         args = collect.build_parser().parse_args([])
 
         self.assertIsNone(args.out)
+        self.assertIsNone(args.dataset)
         self.assertIsNone(args.max_steps)
-        self.assertEqual(collect.DEFAULT_DIRECTORY.name, "runs")
+        self.assertEqual(collect.DEFAULT_DIRECTORY, pathlib.Path("data/trajectories"))
+
+    def test_dataset_and_old_out_are_mutually_exclusive(self) -> None:
+        args = collect.build_parser().parse_args(["--dataset", "new-dataset"])
+        self.assertEqual(args.dataset, pathlib.Path("new-dataset"))
+        self.assertIsNone(args.out)
+        with (
+            mock.patch.object(collect, "Th10Env") as environment,
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            collect.main(["--dataset", "new-dataset", "--out", "old.jsonl"])
+        environment.assert_not_called()
+
+    def test_default_package_preserves_rows_counts_and_script_metadata(self) -> None:
+        from training.demonstrations import load_demonstrations_with_summary
+        from training.rl.features import FeatureSpec
+        from training.trajectories import open_dataset, open_trajectory_text
+
+        env = make_environment(FakeSession(snapshots=(make_snapshot(),)))
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            output = root / "20300102-030405-fixed"
+            with (
+                mock.patch.object(collect, "DEFAULT_DIRECTORY", root),
+                mock.patch.object(collect.time, "strftime", return_value="20300102-030405"),
+                mock.patch.object(collect, "Th10Env", return_value=env),
+                contextlib.redirect_stdout(io.StringIO()) as report,
+            ):
+                self.assertEqual(collect.main(["--policy", "fixed", "--max-steps", "2"]), 0)
+            info = open_dataset(output, expected_kind="memory")
+            self.assertEqual(info.record_count, 2)
+            self.assertEqual(info.manifest["producer"], {"kind": "script", "name": "fixed"})
+            metadata = info.manifest["metadata"]
+            self.assertEqual(metadata["episodes"], 1)
+            self.assertEqual(metadata["max_steps"], 2)
+            self.assertEqual(metadata["policy_parameters"], {"actions": [int(Action.SHOOT)], "frames_per_action": 30})
+            self.assertRegex(metadata["source_sha256"], r"^[0-9a-f]{64}$")
+            with open_trajectory_text(output, expected_kind="memory") as stream:
+                rows = [json.loads(line) for line in stream]
+            self.assertEqual([row["schema_version"] for row in rows], [2, 2])
+            self.assertEqual([row["step"] for row in rows], [0, 1])
+            _, summary = load_demonstrations_with_summary(output, feature_spec=FeatureSpec())
+            self.assertEqual(summary.incomplete_episodes, (0,))
+            self.assertIn(f"wrote 2 step(s) to {output}", report.getvalue())
+            self.assertIn("incomplete episode(s): [0]", report.getvalue())
+            self.assertEqual(list(root.glob("*.jsonl")), [])
+
+    def test_explicit_dataset_records_complete_episode(self) -> None:
+        from training.demonstrations import load_demonstrations_with_summary
+        from training.rl.features import FeatureSpec
+
+        env = make_environment(FakeSession(snapshots=(make_snapshot(), make_snapshot(lives=-1, game_over=True))))
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "chosen"
+            with mock.patch.object(collect, "Th10Env", return_value=env), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(collect.main(["--policy", "fixed", "--dataset", str(output)]), 0)
+            _, summary = load_demonstrations_with_summary(output, feature_spec=FeatureSpec())
+            self.assertEqual(summary.completed_episodes, 1)
+            self.assertEqual(summary.incomplete_episodes, ())
+
+    def test_existing_dataset_directory_or_file_is_refused_before_game(self) -> None:
+        for existing in ("directory", "file"):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as directory:
+                output = pathlib.Path(directory) / "occupied"
+                if existing == "directory":
+                    output.mkdir()
+                    sentinel = output / "sentinel"
+                else:
+                    sentinel = output
+                sentinel.write_bytes(b"original")
+                with (
+                    mock.patch.object(collect, "Th10Env") as environment,
+                    self.assertRaises(FileExistsError),
+                ):
+                    collect.main(["--dataset", str(output)])
+                environment.assert_not_called()
+                self.assertEqual(sentinel.read_bytes(), b"original")
+
+    def test_failed_package_collection_keeps_error_and_closes_environment(self) -> None:
+        env = mock.MagicMock()
+        env.__enter__.return_value = env
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "failed"
+            with (
+                mock.patch.object(collect, "Th10Env", return_value=env),
+                mock.patch.object(collect, "run_episodes", side_effect=NotInStage("lost stage")),
+                self.assertRaisesRegex(NotInStage, "lost stage"),
+            ):
+                collect.main(["--dataset", str(output)])
+            self.assertFalse(output.exists())
+        env.__exit__.assert_called_once()
 
     def test_zero_frame_terminal_is_serialized_without_a_minimum(self) -> None:
         terminal = replace(self.step, terminated=True, frames=0)

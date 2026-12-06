@@ -9,6 +9,12 @@ __pycache__/
 *.egg-info/
 runs/
 
+# Reusable trajectory payloads; keep the store's README in source control.
+data/trajectories/*/
+
+# External source labels/images must never enter this repository.
+/thdataset-fsl-easy-lingmeng-2024-7-24/
+
 # Prerequisites
 *.d
 

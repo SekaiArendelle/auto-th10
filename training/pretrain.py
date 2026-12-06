@@ -1,11 +1,13 @@
 """Offline, repeated supervised fitting from recorded teacher labels.
 
-No environment is constructed here. The result carries evaluation weights and
-specifications, without claiming the external game or online trainer can resume
-from this supervised-only run.
+No environment is constructed here. Ordered memory packages or JSONL/GZ sources
+retain independent episode histories. The result carries evaluation weights,
+specifications and input fingerprints, without claiming the external game or
+online trainer can resume from this supervised-only run.
 """
 
 import argparse
+from collections.abc import Mapping
 import math
 import pathlib
 import random
@@ -16,7 +18,11 @@ from dataclasses import dataclass
 
 import torch
 
-from .demonstrations import load_demonstrations_with_summary
+from .demonstrations import (
+    fingerprint_inputs,
+    load_demonstrations_with_summary,
+    verify_input_fingerprints,
+)
 from .rl.actions import ActionSpec
 from .rl.checkpoint import load_checkpoint, save_checkpoint
 from .rl.dagger import DaggerBuffer
@@ -41,10 +47,17 @@ def build_parser() -> argparse.ArgumentParser:
         description="Fit recorded teacher labels offline, without opening a game session.",
     )
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--demonstrations", type=pathlib.Path, metavar="JSONL")
+    source.add_argument(
+        "--demonstrations", type=pathlib.Path, nargs="+", action="extend", metavar="PATH",
+        help="ordered memory dataset directories or JSONL/GZ files; flag may repeat",
+    )
     source.add_argument("--buffer-checkpoint", type=pathlib.Path, metavar="CHECKPOINT")
     parser.add_argument("--epochs", type=_positive_int, default=20)
     parser.add_argument("--batch-size", type=_positive_int, default=256)
+    parser.add_argument(
+        "--buffer-capacity", type=_positive_int, default=100_000,
+        help="maximum retained samples with --demonstrations across all sources; counts report eviction",
+    )
     parser.add_argument("--learning-rate", type=_positive_float, default=3e-4)
     parser.add_argument("--out", type=pathlib.Path, required=True)
     parser.add_argument("--seed", type=int, default=0)
@@ -69,6 +82,10 @@ def main(argv: list[str] | None = None) -> int:
             torch.set_num_threads(args.num_threads)
         torch.manual_seed(args.seed)
         rng = random.Random(args.seed)
+        input_hashes = fingerprint_inputs([
+            *(args.demonstrations or ()),
+            *(path for path in (args.initialize, args.buffer_checkpoint) if path is not None),
+        ])
         initial = None if args.initialize is None else load_checkpoint(args.initialize)
         source = (
             None if args.buffer_checkpoint is None
@@ -97,15 +114,25 @@ def main(argv: list[str] | None = None) -> int:
 
         if source is None:
             buffer, summary = load_demonstrations_with_summary(
-                args.demonstrations, feature_spec=feature_spec
+                args.demonstrations, feature_spec=feature_spec, capacity=args.buffer_capacity
+            )
+            incomplete_label = (
+                "incomplete_episodes" if len(summary.sources) == 1
+                else "incomplete_episodes_global_ordinals"
             )
             print(
                 f"demonstrations: transitions={summary.transitions} "
                 f"retained={summary.retained_samples} "
                 f"completed_episodes={summary.completed_episodes} "
-                f"incomplete_episodes={list(summary.incomplete_episodes)} "
+                f"{incomplete_label}={list(summary.incomplete_episodes)} "
                 f"discarded_samples={summary.discarded_samples}"
             )
+            for item in summary.sources:
+                print(
+                    f"source={item.path} transitions={item.transitions} "
+                    f"retained={item.retained_samples} evicted={item.discarded_samples} "
+                    f"incomplete_episodes={list(item.incomplete_episodes)}"
+                )
         else:
             if source.training_state is None or "buffer" not in source.training_state:
                 raise ValueError("buffer checkpoint has no training_state.buffer labels")
@@ -126,8 +153,18 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(
                 f"train_samples={len(training)} held_out_samples={len(held_out)}; "
-                "chronological episode split (no random adjacent-frame split)"
+                "chronological episode split within each source, in supplied source order; "
+                "source order does not establish real chronology between recordings"
             )
+        provenance = _input_provenance(args, input_hashes=input_hashes)
+        provenance["fit"] = {
+            "epochs": args.epochs, "batch_size": args.batch_size,
+            "learning_rate": args.learning_rate, "seed": args.seed,
+            "buffer_capacity": buffer.capacity,
+            "source_transitions": summary.transitions if source is None else None,
+            "retained_samples": len(buffer), "training_samples": len(training),
+            "held_out_samples": 0 if held_out is None else len(held_out),
+        }
         del buffer, source, specification_source
 
         model = (
@@ -161,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
             feature_spec=feature_spec,
             action_spec=action_spec,
             model_spec=model_spec,
+            provenance=provenance,
         )
         print(f"saved evaluation-only checkpoint to {args.out}")
         return 0
@@ -179,7 +217,8 @@ def _split_episodes(
 
     An aggregate can begin with an evicted episode prefix. Only explicit end
     flags prove a split; frame counters alone cannot prove independence across
-    the online trainer's pause/resume boundaries.
+    the online trainer's pause/resume boundaries. Sources are ordered inputs,
+    not evidence of real chronology between independent recordings.
     """
     state = buffer.state_dict(feature_size=feature_spec.size)
     ends = state["terminated"] | state["truncated"]
@@ -265,6 +304,36 @@ def _format_metrics(prefix: str, metrics: _FitMetrics) -> str:
     )
 
 
+def _input_provenance(
+    args: argparse.Namespace, *, input_hashes: Mapping[pathlib.Path, str]
+) -> dict[str, object]:
+    """Record verified loaded inputs without making the checkpoint resumable."""
+    verify_input_fingerprints(input_hashes)
+    sources = [
+        {"path": str(path.resolve()), "sha256": input_hashes[path]}
+        for path in args.demonstrations or ()
+    ]
+    return {
+        "purpose": "offline_pretraining",
+        "sources": sources,
+        "demonstrations": (
+            None if not sources else sources[0]["path"] if len(sources) == 1
+            else [source["path"] for source in sources]
+        ),
+        "demonstrations_sha256": sources[0]["sha256"] if len(sources) == 1 else None,
+        "buffer_checkpoint": (
+            None if args.buffer_checkpoint is None else str(args.buffer_checkpoint.resolve())
+        ),
+        "buffer_checkpoint_sha256": (
+            None if args.buffer_checkpoint is None else input_hashes[args.buffer_checkpoint]
+        ),
+        "initialized_from": None if args.initialize is None else str(args.initialize.resolve()),
+        "initialized_sha256": (
+            None if args.initialize is None else input_hashes[args.initialize]
+        ),
+    }
+
+
 def _save_exclusive(
     output: pathlib.Path,
     *,
@@ -273,6 +342,7 @@ def _save_exclusive(
     feature_spec: FeatureSpec,
     action_spec: ActionSpec,
     model_spec: ModelSpec,
+    provenance: dict[str, object] | None = None,
 ) -> None:
     """Stage through the checkpoint API, then exclusively create the output.
 
@@ -293,6 +363,12 @@ def _save_exclusive(
             optimizer=optimizer,
             training_state=None,
         )
+        if provenance is not None:
+            # Extra top-level metadata is preserved in the artifact while the
+            # shared checkpoint API and evaluation-only state stay unchanged.
+            payload = torch.load(staged, map_location="cpu", weights_only=True)
+            payload["provenance"] = provenance
+            torch.save(payload, staged)
         destination = output.open("xb")
         try:
             with destination as stream, staged.open("rb") as source:

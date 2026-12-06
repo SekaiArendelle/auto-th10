@@ -2,6 +2,8 @@ import argparse
 from collections.abc import Iterator
 import contextlib
 from dataclasses import replace
+import gzip
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -15,7 +17,7 @@ import torch
 from auto_th10 import Action
 from auto_th10 import env as env_module
 from test_rl_demonstrations import trajectory
-from training import pretrain
+from training import demonstrations, pretrain
 from training.dataset import to_row
 from training.rl.actions import ActionSpec, ModelAction
 from training.rl.checkpoint import CheckpointError, load_checkpoint, save_checkpoint
@@ -23,6 +25,7 @@ from training.rl.dagger import DaggerBuffer, DaggerSample
 from training.rl.features import FeatureSpec
 from training.rl.imitation import update_imitation
 from training.rl.model import ActorCritic, ModelSpec
+from training.trajectories import DatasetWriter, dataset_fingerprint
 
 
 class PretrainTests(unittest.TestCase):
@@ -124,8 +127,10 @@ class PretrainTests(unittest.TestCase):
         args = pretrain.build_parser().parse_args([
             "--demonstrations", "teacher.jsonl", "--out", "model.pt"
         ])
+        self.assertEqual(args.demonstrations, [Path("teacher.jsonl")])
         self.assertEqual(args.epochs, 20)
         self.assertEqual(args.batch_size, 256)
+        self.assertEqual(args.buffer_capacity, 100_000)
         self.assertEqual(args.learning_rate, 3e-4)
         self.assertIsNone(args.initialize)
         self.assertIsNone(args.num_threads)
@@ -141,10 +146,18 @@ class PretrainTests(unittest.TestCase):
             ):
                 pretrain.build_parser().parse_args(arguments)
 
+    def test_parser_extends_ordered_paths_across_repeated_flags(self) -> None:
+        args = pretrain.build_parser().parse_args([
+            "--demonstrations", "first", "second.jsonl.gz",
+            "--demonstrations", "third.jsonl", "--out", "model.pt",
+        ])
+        self.assertEqual(args.demonstrations, [Path("first"), Path("second.jsonl.gz"), Path("third.jsonl")])
+
     def test_bad_epoch_batch_learning_rate_and_thread_counts_are_rejected(self) -> None:
         for option, values in (
             ("--epochs", ("0", "-1", "abc")),
             ("--batch-size", ("0", "-1")),
+            ("--buffer-capacity", ("0", "-1")),
             ("--learning-rate", ("0", "-1", "nan", "inf")),
             ("--num-threads", ("0", "-1")),
         ):
@@ -158,6 +171,24 @@ class PretrainTests(unittest.TestCase):
                         "--demonstrations", str(self.data), "--out", str(self.out), option, value
                     ])
         self.assertFalse(self.out.exists())
+        self.session.assert_not_called()
+
+    def test_explicit_capacity_reports_eviction_and_records_fitted_selection(self) -> None:
+        with mock.patch.object(pretrain, "update_imitation", wraps=update_imitation) as update:
+            code, report, errors = self.run_main([
+                "--demonstrations", str(self.data), "--initialize", str(self.initial),
+                "--epochs", "1", "--buffer-capacity", "3", "--batch-size", "32",
+            ])
+        self.assertEqual(code, 0, errors)
+        self.assertIn("transitions=5 retained=3", report)
+        self.assertIn("discarded_samples=2", report)
+        self.assertEqual(update.call_args.args[2].shape[0], 3)
+        fit = torch.load(self.out, weights_only=True)["provenance"]["fit"]
+        self.assertEqual(fit["buffer_capacity"], 3)
+        self.assertEqual(fit["source_transitions"], 5)
+        self.assertEqual(fit["retained_samples"], 3)
+        self.assertEqual(fit["training_samples"], 3)
+        self.assertEqual(fit["held_out_samples"], 0)
         self.session.assert_not_called()
 
     def test_multi_epoch_fitting_visits_every_training_sample_once_per_epoch(self) -> None:
@@ -207,6 +238,146 @@ class PretrainTests(unittest.TestCase):
                 argparse.Namespace(), loaded, schedule_overrides=set()
             )
 
+    def test_ordered_directory_sources_save_provenance_and_split_at_partial_tail(self) -> None:
+        first = self.root / "first"
+        second = self.root / "second"
+        for path, terminal in ((first, False), (second, True)):
+            with DatasetWriter(path, kind="memory", producer={"kind": "script", "name": "fixed"}) as writer:
+                for step in trajectory([Action.RIGHT] * 2, [1, 1], terminal=terminal):
+                    writer.write(to_row(step))
+        with mock.patch.object(pretrain, "update_imitation", wraps=update_imitation) as update:
+            code, report, errors = self.run_main([
+                "--demonstrations", str(first), str(second),
+                "--initialize", str(self.initial), "--epochs", "1", "--batch-size", "8",
+            ])
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(update.call_args.args[2].shape[0], 2)
+        self.assertIn("train_samples=2 held_out_samples=2", report)
+        self.assertIn("source order does not establish real chronology", report)
+        self.assertIn(f"source={first}", report)
+        self.assertIn("incomplete_episodes_global_ordinals=[0]", report)
+        self.assertIn("incomplete_episodes=[0]", report)
+        raw = torch.load(self.out, weights_only=True)
+        self.assertIsNone(raw["training_state"])
+        provenance = raw["provenance"]
+        self.assertEqual(provenance["sources"], [
+            {"path": str(path.resolve()), "sha256": dataset_fingerprint(path)}
+            for path in (first, second)
+        ])
+        self.assertIsNone(provenance["demonstrations_sha256"])
+        self.assertEqual(provenance["initialized_from"], str(self.initial.resolve()))
+        self.session.assert_not_called()
+
+    def test_single_input_provenance_keeps_exact_file_digest(self) -> None:
+        code, _, errors = self.run_main([
+            "--demonstrations", str(self.data), "--initialize", str(self.initial), "--epochs", "1"
+        ])
+        self.assertEqual(code, 0, errors)
+        provenance = torch.load(self.out, weights_only=True)["provenance"]
+        digest = hashlib.sha256(self.data.read_bytes()).hexdigest()
+        self.assertEqual(provenance["demonstrations"], str(self.data.resolve()))
+        self.assertEqual(provenance["demonstrations_sha256"], digest)
+        self.assertEqual(provenance["sources"], [{"path": str(self.data.resolve()), "sha256": digest}])
+
+    def test_changed_demonstrations_after_split_fail_before_optimizer(self) -> None:
+        split_episodes = pretrain._split_episodes
+        original = self.data.read_bytes()
+        for mutation in ("append", "replace"):
+            with self.subTest(mutation=mutation):
+                self.data.write_bytes(original)
+
+                def split(*args: object) -> object:
+                    result = split_episodes(*args)
+                    if mutation == "append":
+                        with self.data.open("ab") as stream:
+                            stream.write(b"\n")
+                    else:
+                        replacement = self.root / "replacement.jsonl"
+                        replacement.write_bytes(original + b"\n")
+                        replacement.replace(self.data)
+                    return result
+
+                with (
+                    mock.patch.object(pretrain, "_split_episodes", side_effect=split),
+                    mock.patch.object(pretrain.torch.optim, "Adam") as optimizer,
+                    mock.patch.object(pretrain, "update_imitation") as update,
+                ):
+                    code, _, errors = self.run_main(["--demonstrations", str(self.data)])
+                self.assertEqual(code, 1, errors)
+                self.assertIn(str(self.data), errors)
+                self.assertIn("changed", errors)
+                optimizer.assert_not_called()
+                update.assert_not_called()
+                self.assertFalse(self.out.exists())
+        self.session.assert_not_called()
+
+    def test_replacing_first_source_while_loading_second_fails_before_optimizer(self) -> None:
+        second = self.root / "second.jsonl"
+        second.write_bytes(self.data.read_bytes())
+        append = demonstrations._append_demonstrations
+
+        def load(path: Path, **kwargs: object) -> object:
+            summary = append(path, **kwargs)
+            if path == second:
+                replacement = self.root / "replacement.jsonl"
+                replacement.write_bytes(self.data.read_bytes() + b"\n")
+                replacement.replace(self.data)
+            return summary
+
+        with (
+            mock.patch.object(demonstrations, "_append_demonstrations", side_effect=load),
+            mock.patch.object(pretrain.torch.optim, "Adam") as optimizer,
+            mock.patch.object(pretrain, "update_imitation") as update,
+        ):
+            code, _, errors = self.run_main(["--demonstrations", str(self.data), str(second)])
+        self.assertEqual(code, 1, errors)
+        self.assertIn(str(self.data), errors)
+        self.assertIn("changed", errors)
+        optimizer.assert_not_called()
+        update.assert_not_called()
+        self.assertFalse(self.out.exists())
+        self.session.assert_not_called()
+
+    def test_truncated_bare_gzip_fails_before_optimizer(self) -> None:
+        compressed = self.root / "truncated.jsonl.gz"
+        compressed.write_bytes(gzip.compress(self.data.read_bytes())[:-8])
+        with (
+            mock.patch.object(pretrain.torch.optim, "Adam") as optimizer,
+            mock.patch.object(pretrain, "update_imitation") as update,
+        ):
+            code, _, errors = self.run_main(["--demonstrations", str(compressed)])
+        self.assertEqual(code, 1, errors)
+        self.assertIn("pretraining failed:", errors)
+        self.assertIn(str(compressed), errors)
+        self.assertIn("end-of-stream", errors)
+        optimizer.assert_not_called()
+        update.assert_not_called()
+        self.assertFalse(self.out.exists())
+        self.session.assert_not_called()
+
+    def test_legacy_package_and_invalid_memory_rows_fail_before_optimizer_or_updates(self) -> None:
+        legacy = self.root / "legacy"
+        with DatasetWriter(legacy, kind="legacy", producer={"kind": "legacy", "name": "test"}) as writer:
+            writer.write({"schema": "auto_th10.legacy_trajectory", "schema_version": 1})
+        invalid = self.root / "invalid"
+        row = to_row(trajectory([Action.RIGHT], [1])[0])
+        row["observation"]["enemy_bullets"][0].pop("dx")
+        with DatasetWriter(invalid, kind="memory", producer={"kind": "script", "name": "test"}) as writer:
+            writer.write(row)
+        for path, message in ((legacy, "found legacy"), (invalid, "missing.*dx")):
+            with (
+                self.subTest(path=path),
+                mock.patch.object(pretrain.torch.optim, "Adam") as optimizer,
+                mock.patch.object(pretrain, "update_imitation") as update,
+            ):
+                code, _, errors = self.run_main(["--demonstrations", str(path), "--epochs", "1"])
+                self.assertEqual(code, 1)
+                self.assertRegex(errors, message)
+                optimizer.assert_not_called()
+                update.assert_not_called()
+                self.assertFalse(self.out.exists())
+        self.session.assert_not_called()
+
     def test_default_architecture_is_current_entity_attention(self) -> None:
         code, _, errors = self.run_main([
             "--demonstrations", str(self.data), "--epochs", "1"
@@ -233,6 +404,9 @@ class PretrainTests(unittest.TestCase):
         self.assertNotIn("train_bomb_recall=None", report)
         self.assertEqual(source.read_bytes(), original)
         self.assertIsNone(load_checkpoint(self.out).training_state)
+        provenance = torch.load(self.out, weights_only=True)["provenance"]
+        self.assertEqual(provenance["buffer_checkpoint"], str(source.resolve()))
+        self.assertEqual(provenance["buffer_checkpoint_sha256"], hashlib.sha256(original).hexdigest())
         self.session.assert_not_called()
 
     def test_holdout_is_a_whole_chronological_episode(self) -> None:

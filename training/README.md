@@ -210,21 +210,43 @@ for box from the reference.
 
 ## Teacher data and offline fitting
 
-Record complete teacher episodes before a long learner run. The collector now
-writes schema-2 JSONL with both snapshots, the executed action and the actual
-elapsed game frames; it runs to the episode ending unless `--max-steps` is
-explicitly supplied. Outputs are created exclusively rather than overwriting
-an existing demonstration:
+Record complete teacher episodes before a long learner run. Reusable data lives
+in [`data/trajectories/`](../data/trajectories/README.md), separately from experiment
+outputs in `runs/`. The store's README defines the directory, manifest, record and
+producer conventions. The collector writes a verified package containing gzip
+JSONL with schema-2 transitions: both snapshots, the executed action and actual
+elapsed game frames. It runs to the episode ending unless `--max-steps` is supplied.
+Existing dataset directories are never overwritten:
 
 ```powershell
-pixi run python -m training.collect --policy evasive --episodes 3 --out runs/demonstrations/teacher.jsonl
-pixi run python -m training.pretrain --demonstrations runs/demonstrations/teacher.jsonl --epochs 20 --out runs/pretrained/teacher.pt
+pixi run python -m training.collect --policy evasive --episodes 3 --dataset data/trajectories/teacher-session-001
+pixi run python -m training.pretrain --demonstrations data/trajectories/teacher-session-001 --epochs 20 --out runs/pretrained/teacher.pt
 ```
 
+Without an output option, collection generates a dataset directory in the store.
+`--out FILE` retains the original exclusive JSONL mode. Existing schema-2 files can
+be packaged without opening the game:
+
+```powershell
+pixi run python -m training.trajectories import-memory --source runs/teacher.jsonl --out data/trajectories/teacher-session-002 --producer evasive --producer-kind script
+pixi run python -m training.trajectories verify data/trajectories/teacher-session-002
+```
+
+Both training entry points accept multiple explicitly selected sources after
+`--demonstrations` (or repeated flags), including dataset directories, JSONL and
+JSONL.gz. Each source resets episode, action and bomb history independently.
+Input order determines aggregate order; source and retained counts report any
+bounded-buffer eviction. Set `--buffer-capacity` (default 100,000) deliberately
+when selecting a larger corpus. Producer metadata identifies a script or model but
+does not certify its actions as expert demonstrations. Offline checkpoints record
+selected paths/hashes, fit parameters and retained/train/holdout counts in their
+top-level `provenance`; `training_state` remains `None`.
+
 Offline fitting never opens the game. Each epoch visits every training example
-once, without replacement. Where episode boundaries permit, whole chronological
-episodes are held out; otherwise the report explicitly describes training-data
-fit, not validation. A saved DAgger aggregate is another source of real teacher
+once, without replacement. Where episode boundaries permit, whole recorded
+episodes are held out in input order; sources need not share a wall clock. Otherwise
+the report explicitly describes training-data fit, not validation. A saved DAgger
+aggregate is another source of real teacher
 labels:
 
 ```powershell
@@ -237,20 +259,27 @@ demonstrations. This restores weights and schemas, but intentionally starts a ne
 optimizer, curriculum, reward configuration and random seed:
 
 ```powershell
-pixi run python -m training.train --initialize runs/pretrained/teacher.pt --demonstrations runs/demonstrations/teacher.jsonl --checkpoint-dir runs/teacher-first
+pixi run python -m training.train --initialize runs/pretrained/teacher.pt --demonstrations data/trajectories/teacher-session-001 --checkpoint-dir runs/teacher-first
 ```
 
 The 2024 `thdataset/.../label` JSON files are a different kind of evidence: they
 contain scene geometry and player waypoints, without executed keys, game-frame
-counts, score, power, lives or bullet velocities. Audit and preserve them with:
+counts, score, power, lives or bullet velocities. Migrate the original labels to
+a self-contained package before discarding their source tree:
 
 ```powershell
-pixi run python -m training.legacy --source thdataset-fsl-easy-lingmeng-2024-7-24 --out runs/legacy/trajectory.jsonl
-pixi run python -m training.coverage --legacy thdataset-fsl-easy-lingmeng-2024-7-24 --demonstrations runs/demonstrations/teacher.jsonl --out runs/legacy/coverage.json
+pixi run python -m training.trajectories import-legacy --source thdataset-fsl-easy-lingmeng-2024-7-24 --out data/trajectories/legacy-20240724-fsl-easy-lingmeng --producer recovered-2024
+pixi run python -m training.trajectories verify data/trajectories/legacy-20240724-fsl-easy-lingmeng
+pixi run python -m training.coverage --legacy data/trajectories/legacy-20240724-fsl-easy-lingmeng --demonstrations data/trajectories/teacher-session-001 --out runs/coverage.json
 ```
 
-The importer sorts numeric IDs, preserves unknown data, flags gaps and heuristic
-teleports, and removes a repeated frozen suffix while reporting what was removed.
+The package preserves every capture, unknown fields, source IDs, nanosecond file
+modification times and hashes, plus a compressed archive of the original label
+bytes. Images and game files are excluded. The analysis view sorts numeric IDs,
+flags gaps and heuristic teleports, and trims a repeated frozen suffix while
+reporting its size; the stored captures remain intact. The older
+`training.legacy --source ... --out ...` command still writes the filtered analysis
+export and is not a replacement for a full source archive.
 File modification times are wall-clock estimates, never exact game clocks. The
 coverage report compares only common geometry and entity counts; it identifies
 missing scene coverage, not policy quality or safety. These legacy records do not
@@ -339,7 +368,10 @@ that menu only from `Return to Game`.
   state-action-state transitions and every episode to callbacks.
 - `training/dataset.py` - the versioned JSON representation of a transition,
   including every field in both memory-backed observations.
-- `training/collect.py` - writes those transitions as JSONL rows under `runs/`.
+- `training/collect.py` - writes reusable dataset packages under `data/trajectories/`,
+  with `--out FILE` retaining exclusive bare JSONL output.
+- `training/trajectories.py` - versioned package manifests, gzip JSONL, integrity
+  checks, explicit import and verification; no recursive dataset discovery.
 - `training/rl/features.py` - feature schema version 4: a bounded fixed-length
   tuple made from the memory snapshot, bomb history, and the previous movement
   plus its hold age. It keeps larger configurable entity sets, ranks bullets by
@@ -485,8 +517,9 @@ pixi run python -m training.train --resume runs/policy/iteration-00000125-dagger
 
 Resume restores the saved reward, curriculum, aggregate, optimizer and RNG state;
 new checkpoints also fingerprint source files and record the Git revision. Input
-weight and demonstration files receive SHA-256 hashes, and resume preserves those
-origins and appends its source/checkpoint history rather than replacing them. Legacy
+weights and demonstration inputs receive SHA-256 hashes; dataset manifests include
+member-file hashes. Resume preserves those origins and appends its source/checkpoint
+history rather than replacing them. Legacy
 training-state version 3 resumes with its original fixed schedule, shaped reward
 and zero full-buffer epochs. Use `--initialize` with a new directory to opt old
 weights into the new experiment defaults. The model/checkpoint format itself is
