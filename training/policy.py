@@ -147,7 +147,6 @@ class EvasivePolicy:
     def reset(self) -> None:
         """Forget decision state before starting an independent trajectory."""
         self._cooldown = 0
-        self._lives = 0
         self._decisions = 0
 
     def decide(self, observation: Observation) -> Action:
@@ -172,7 +171,6 @@ class EvasivePolicy:
     ) -> tuple[Action, tuple[Action, ...]]:
         """Return the best action and every movement that avoids an earlier hit."""
         snapshot = observation.snapshot
-        self._forget_an_old_cooldown(snapshot)
         decision = self._decisions + 1
         x, y = snapshot.player.x, snapshot.player.y
         boxes = dodging.boxes_from(
@@ -244,21 +242,6 @@ class EvasivePolicy:
         if frames < 0:
             raise ValueError("frames must not be negative")
         self._cooldown = max(0, self._cooldown - frames)
-
-    def _forget_an_old_cooldown(self, snapshot: Snapshot) -> None:
-        """Drops the bomb cooldown when a new run has begun.
-
-        The policy object outlives an episode - an entry point builds one and
-        runs several with it - so a cooldown spent in the last seconds of one run
-        would otherwise carry into the next, which hands out a fresh set of
-        bombs. A life count that has gone up is the sign: the run restarted.
-        A stage boundary within one run looks the same as anywhere else, so a
-        cooldown can survive into the next stage; that costs at most the length
-        of the cooldown and needs no state the snapshot does not carry.
-        """
-        if snapshot.lives > self._lives:
-            self._cooldown = 0
-        self._lives = snapshot.lives
 
     def _value(self, x: float, y: float, snapshot: Snapshot, boxes: Sequence[dodging.Box]) -> float:
         """How good the spot a move ends on is, over everything on the field.

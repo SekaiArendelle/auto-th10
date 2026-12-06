@@ -5,11 +5,11 @@ import pathlib
 import unittest
 from unittest import mock
 
-from auto_th10 import Action
-from fakes import make_bullet, make_enemy, make_snapshot, observe
+from auto_th10 import Action, NotInStage
+from fakes import FakeSession, make_bullet, make_enemy, make_environment, make_snapshot, observe
 from training import collect
 from training.collection import EvasiveCollectionPolicy, TEACHER_SEMANTICS_VERSION
-from training.loop import EpisodeResult, Step
+from training.loop import Step, run_episode, run_episodes
 from training.policy import EvasivePolicy
 from training.rl.actions import encode_action
 from training.rl.features import FeatureSpec, MemoryFeatureEncoder
@@ -85,7 +85,12 @@ class EvasiveCollectionTests(unittest.TestCase):
         with mock.patch.object(
             policy.teacher, "feedback", wraps=policy.teacher.feedback,
         ) as feedback:
-            policy.feedback(replace(self.step, action=action, frames=0, terminated=True))
+            policy.feedback(replace(
+                self.step, action=action, frames=0, terminated=True,
+                next_observation=observe(replace(
+                    self.clear.snapshot, lives=-1, game_over=True,
+                )),
+            ))
         feedback.assert_called_once_with(encode_action(action), frames=0)
 
     def test_shooting_counts_successful_decisions_instead_of_frames(self) -> None:
@@ -118,19 +123,84 @@ class EvasiveCollectionTests(unittest.TestCase):
             self.assertTrue(action & Action.SHOOT)
             policy.feedback(replace(self.step, action=action))
 
-    def test_an_episode_cap_clears_pending_advice_cooldown_and_shoot_phase(self) -> None:
+    def test_a_cap_preserves_cooldown_pending_advice_and_shoot_phase(self) -> None:
+        policy = EvasiveCollectionPolicy()
+        env = make_environment(FakeSession(snapshots=(self.dangerous.snapshot,)))
+        pending = []
+
+        def feedback_and_query(step: Step) -> None:
+            policy.feedback(step)
+            pending.append(policy.decide(self.clear))
+
+        result = run_episode(
+            env, policy, max_steps=1, on_reset=policy.reset,
+            on_step=feedback_and_query,
+        )
+
+        self.assertEqual(result.ending, "step_limit")
+        self.assertFalse(pending[0] & Action.SHOOT)
+        with self.assertRaisesRegex(RuntimeError, "feedback"):
+            policy.decide(self.dangerous)
+        policy.feedback(replace(self.step, action=pending[0], frames=0))
+        self.assertFalse(policy.decide(self.dangerous) & Action.BOMB)
+
+    def test_successful_new_start_clears_history_but_terminal_return_does_not(self) -> None:
+        policy = EvasiveCollectionPolicy()
+        terminal = replace(self.clear.snapshot, lives=-1, game_over=True)
+        env = make_environment(FakeSession(snapshots=(
+            self.dangerous.snapshot, terminal,
+            self.clear.snapshot, self.dangerous.snapshot, terminal,
+        )))
+        steps = []
+        pending = []
+
+        def record(step: Step) -> None:
+            policy.feedback(step)
+            steps.append(step)
+            if step.terminated:
+                pending.append(policy.decide(self.clear))
+
+        results = run_episodes(
+            env, policy, 2, max_steps=None, on_reset=policy.reset,
+            on_step=record,
+        )
+
+        self.assertEqual([result.ending for result in results], ["game_over"] * 2)
+        self.assertEqual([bool(step.action & Action.BOMB) for step in steps], [True, False, True])
+        self.assertTrue(all(step.action & Action.SHOOT for step in steps))
+        self.assertEqual([bool(action & Action.SHOOT) for action in pending], [False, True])
+        self.assertTrue(all(
+            step.next_observation.snapshot.lives == -1
+            and step.next_observation.snapshot.game_over
+            for step in steps if step.terminated
+        ))
+        with self.assertRaisesRegex(RuntimeError, "feedback"):
+            policy.decide(self.dangerous)
+        policy.feedback(replace(self.step, action=pending[-1], frames=0))
+        self.assertFalse(policy.decide(self.dangerous) & Action.BOMB)
+
+    def test_failed_reset_preserves_cooldown_pending_advice_and_shoot_phase(self) -> None:
         policy = EvasiveCollectionPolicy()
         action = policy.decide(self.dangerous)
-        policy.feedback(replace(self.step, action=action))
-        policy.decide(self.clear)
-        policy.on_episode(EpisodeResult(
-            episode=0, steps=1, frames=1, score=0, total_reward=0.0, ending="step_limit",
-        ))
+        policy.feedback(replace(self.step, action=action, frames=1))
+        pending = policy.decide(self.clear)
+        self.assertFalse(pending & Action.SHOOT)
+        env = mock.Mock(frames=0)
+        failure = NotInStage("reset refused")
+        env.reset.side_effect = failure
+        with self.assertRaises(NotInStage) as raised:
+            run_episode(env, policy, on_reset=policy.reset)
 
-        action = policy.decide(self.clear)
-        self.assertTrue(action & Action.SHOOT)
-        policy.feedback(replace(self.step, action=action))
-        self.assertTrue(policy.decide(self.dangerous) & Action.BOMB)
+        self.assertIs(raised.exception, failure)
+        env.stop.assert_not_called()
+        env.step.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "feedback"):
+            policy.decide(self.clear)
+        policy.feedback(replace(self.step, action=pending, frames=0))
+        action = policy.decide(self.dangerous)
+        self.assertFalse(action & Action.BOMB)
+        policy.feedback(replace(self.step, action=action, frames=0))
+        self.assertFalse(policy.decide(self.clear) & Action.SHOOT)
 
 
 class CollectionMetadataTests(unittest.TestCase):
@@ -156,7 +226,7 @@ class CollectionMetadataTests(unittest.TestCase):
         })
         self.assertEqual(
             TEACHER_SEMANTICS_VERSION,
-            "bounded-observation-actual-feedback-episode-reset-v1",
+            "bounded-observation-actual-feedback-episode-reset-v2",
         )
 
     def test_source_fingerprints_cover_the_collector_and_online_decision_code(self) -> None:

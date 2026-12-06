@@ -923,3 +923,62 @@ review. No scientific stage was repeated.
 The protected `runs/ppo/latest.pt` still matches the original baseline SHA.
 No candidate is promoted, no checkpoint is replaced, and the curriculum remains
 DAgger96/PPO0 with `ready_for_ppo=false`.
+
+### Explicit teacher lifecycle v2 after comparison closure
+
+The nine-game evidence was closed and committed as `d774725` before applying
+this separate fix. All six production and six test files exactly match the
+previously isolated, independently read-only reviewed proposal. Application
+and test evidence live under `teacher-lifecycle-fix-execution-v1/`; the prepared
+`original/`, `proposed/` and patches remain unchanged historical materials.
+
+`EvasivePolicy` no longer infers a new game from a life-count increase. The
+loop accepts an explicitly registered zero-argument `on_reset` hook after a
+successful `env.reset()` and before its first decision. A refused reset leaves
+policy history and a resumable pause intact; a hook failure uses the existing
+cleanup path and preserves the original exception. Automatic multiple capped
+episodes with a registered independent-trajectory hook are refused before the
+first reset. Callers without a hook retain decide-only/Fixed/Random behavior.
+
+Evaluate and collect explicitly register the evasive reset hook. Collector
+terminal/cap returns do not clear pending advice, cooldown or shooting phase;
+a successful independent start does. Subsequent training episodes now reset the
+environment successfully before resetting the teacher. One game keeps its
+teacher across rollout/update, pause/resume, stage gaps and gained lives. Bomb
+parameters and actual-action/elapsed-frame feedback are unchanged. Collector
+teacher semantics advances only from
+`bounded-observation-actual-feedback-episode-reset-v1` to `...-v2`; the schema-2
+row format is unchanged. Existing datasets and checkpoint files are not
+rewritten or relabelled, and the fix does not establish that historical labels
+were wrong or explain prior false negatives.
+
+The existing environment ran ten affected/neighbor test modules plus the
+existing paused-reset refusal method: **225/225 passed**, with zero failures,
+errors or skips. All 26 added/changed methods appear exactly once in the
+execution log. The two-rollout/pause/resume/stage-gap regression passed its
+`2 -> 3..14 -> 15` cumulative-frame assertions and its second-rollout BOMB
+sequence of eleven false values followed by one true value. Imports used the
+existing editable-build skip marker, `-I -B`, and a fresh empty pycache prefix;
+no build/install/resolve or game use occurred. The unrelated full suite was not
+rerun. The protected baseline hash and tested source bytes stayed unchanged.
+
+`unittest.log` SHA-256 is
+`ff2f896d47239cfe6ef102746af19e27d708b6bead0a5fbcb9fcb3465b4c1148`;
+`unittest-result.json` is
+`40c8edf25a8205528922bb69643c4a110005808a5b7bc20f5fd21e1af0bce94c`.
+The main agent independently checked test IDs, all 26 changed-method selections,
+exit records, source hashes and the still-empty cache directory in
+`primary-test-audit.json`, SHA-256
+`bdaf1d0c2768dff3e31609105db93f9b639b6bd2c9970020053740f1f67f42d8`.
+These are fake-based regression results, not a new live model evaluation;
+the completed nine-game comparison retains its frozen pre-fix runtime.
+
+Two final independent read-only reviews found no actionable P0-P2 issues:
+`bg_mxcfgjuq_4074c774` checked the six production files and necessary callers;
+`bg_mxcfgxh4_614499b5` checked all six test diffs, fakes and execution evidence.
+The main agent matched their twelve source hashes and four execution-artifact
+hashes, and reproduced the exact equality between the 225 source AST test IDs
+and the 225 unique executed IDs. The exclusively created, read-back
+`teacher-lifecycle-fix-execution-v1/independent-review.json` has SHA-256
+`f5e7a61a575dbde6321fb99ea1069dbb1e99d6b7cbe61187451c7bd399cc264c`.
+No additional test run, real-game validation or candidate promotion is implied.

@@ -14,9 +14,11 @@ from unittest import mock
 import torch
 
 from auto_th10 import Action, NotInStage
+from fakes import make_bullet, make_snapshot, observe
 from test_rl_demonstrations import trajectory
 from training import demonstrations, train
 from training.dataset import to_row
+from training.policy import EvasivePolicy
 from training.rl import (
     ActionSpec,
     ActorCritic,
@@ -1113,6 +1115,69 @@ class TrainEntryPointTests(unittest.TestCase):
         self.assertIn(
             "training interrupted during dagger at iteration 0", stderr.getvalue()
         )
+
+    def test_failed_second_reset_keeps_the_teacher_history_and_pending_annotation(self) -> None:
+        dangerous = observe(make_snapshot(
+            player=(0.0, 400.0), power=20,
+            enemy_bullets=(make_bullet(0.0, 400.0),),
+        ))
+        clear = observe(make_snapshot(player=(0.0, 400.0), power=20))
+        env = _FakeEnv()
+        env.raw_observation = observe(make_snapshot(lives=-1, game_over=True))
+        teacher = train.EvasiveTeacher(EvasivePolicy(bomb_cooldown_frames=5))
+        pending = []
+        failure = NotInStage("second reset refused")
+
+        def run_iteration(*args: object, **kwargs: object) -> object:
+            self.assertIs(args[2], teacher)
+            bomb = teacher.annotate(dangerous)
+            self.assertTrue(bomb.bomb)
+            teacher.feedback(bomb, frames=1)
+            pending.append(teacher.annotate(clear))
+            sample = SimpleNamespace(
+                reward=0.0, frames=1, episode_frames=1,
+                teacher_action=bomb.action, learner_action=ModelAction(0, False),
+                executed_action=bomb.action, used_teacher=True,
+                teacher_safe_movements=bomb.safe_movements,
+            )
+            return SimpleNamespace(
+                rollout=SimpleNamespace(
+                    samples=(sample,), terminated=True, truncated=False,
+                    boundary_reward=0.0, boundary_frames=0, episode_frames=1,
+                ),
+                next_features="terminal", updates=(),
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                mock.patch.object(train, "MemoryGymEnv", return_value=env),
+                mock.patch.object(env, "reset", side_effect=[("features", {}), failure]) as reset_env,
+                mock.patch.object(train, "EvasiveTeacher", return_value=teacher),
+                mock.patch.object(teacher, "reset", wraps=teacher.reset) as reset_teacher,
+                mock.patch.object(train, "ActorCritic"),
+                mock.patch.object(train.torch.optim, "Adam"),
+                mock.patch.object(train, "_source_provenance", return_value={}),
+                mock.patch.object(train, "run_dagger_iteration", side_effect=run_iteration) as run,
+                mock.patch.object(train, "run_ppo_iteration") as ppo,
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaises(NotInStage) as raised,
+            ):
+                train.main([
+                    "--dagger-iterations", "2", "--ppo-iterations", "0",
+                    "--curriculum", "fixed", "--checkpoint-dir", directory,
+                ])
+
+        self.assertIs(raised.exception, failure)
+        self.assertEqual(reset_env.call_count, 2)
+        reset_teacher.assert_called_once_with()
+        run.assert_called_once()
+        ppo.assert_not_called()
+        self.assertTrue(env.closed)
+        self.writer.close.assert_called_once_with()
+        with self.assertRaisesRegex(RuntimeError, "feedback"):
+            teacher.annotate(dangerous)
+        teacher.feedback(pending[0], frames=0)
+        self.assertFalse(teacher.annotate(dangerous).bomb)
 
     def test_an_interrupt_before_the_first_iteration_closes_the_environment(self) -> None:
         env = mock.Mock()

@@ -123,18 +123,79 @@ class EvasivePolicyTests(unittest.TestCase):
             self.assertNotIn(Action.BOMB, policy.decide(observation))
         self.assertIn(Action.BOMB, policy.decide(observation))
 
-    def test_a_new_run_clears_the_bomb_cooldown(self) -> None:
+    def test_gaining_a_life_does_not_clear_the_bomb_cooldown(self) -> None:
         bullets = (make_bullet(*PLAYER),)
 
         self.assertIn(
             Action.BOMB,
             self.decide(power=20, enemy_bullets=bullets, lives=0),
         )
-        # The next run hands out fresh bombs, so the old cooldown must not hold.
-        self.assertIn(
+        self.assertNotIn(
             Action.BOMB,
             self.decide(power=20, enemy_bullets=bullets, lives=2),
         )
+
+    def test_explicit_reset_restores_bombs_with_unchanged_lives(self) -> None:
+        bullets = (make_bullet(*PLAYER),)
+        snapshot = dict(power=20, enemy_bullets=bullets, lives=2)
+        self.assertIn(Action.BOMB, self.decide(**snapshot))
+        self.assertNotIn(Action.BOMB, self.decide(**snapshot))
+
+        self.policy.reset()
+
+        self.assertIn(Action.BOMB, self.decide(**snapshot))
+
+    def test_explicit_reset_restarts_the_dialogue_shooting_phase(self) -> None:
+        self.assertIn(Action.SHOOT, self.decide(lives=2))
+
+        self.policy.reset()
+
+        self.assertIn(Action.SHOOT, self.decide(lives=2))
+        self.assertNotIn(Action.SHOOT, self.decide(lives=2))
+
+    def test_ignored_recommendations_do_not_start_or_age_cooldown(self) -> None:
+        policy = EvasivePolicy(bomb_cooldown_frames=5)
+        observation = observe(make_snapshot(
+            player=PLAYER, power=20, enemy_bullets=(make_bullet(*PLAYER),),
+        ))
+        self.assertIn(Action.BOMB, policy.recommend(observation))
+        self.assertIn(Action.BOMB, policy.recommend(observation))
+        policy.commit(Action.LEFT, frames=4)
+        self.assertIn(Action.BOMB, policy.recommend(observation))
+        policy.commit(Action.BOMB, frames=4)
+
+        for _ in range(3):
+            self.assertNotIn(Action.BOMB, policy.recommend(observation))
+        policy.commit(Action.NONE, frames=0)
+        self.assertNotIn(Action.BOMB, policy.recommend(observation))
+        policy.commit(Action.NONE, frames=1)
+        self.assertNotIn(Action.BOMB, policy.recommend(observation))
+        policy.commit(Action.NONE, frames=1)
+        self.assertIn(Action.BOMB, policy.recommend(observation))
+
+    def test_zero_frame_bomb_commit_keeps_the_full_cooldown(self) -> None:
+        policy = EvasivePolicy(bomb_cooldown_frames=5)
+        observation = observe(make_snapshot(
+            player=PLAYER, power=20, enemy_bullets=(make_bullet(*PLAYER),),
+        ))
+        action = policy.recommend(observation)
+        policy.commit(action, frames=0)
+        policy.commit(Action.NONE, frames=0)
+        self.assertNotIn(Action.BOMB, policy.recommend(observation))
+        policy.commit(Action.NONE, frames=4)
+        self.assertNotIn(Action.BOMB, policy.recommend(observation))
+        policy.commit(Action.NONE, frames=1)
+        self.assertIn(Action.BOMB, policy.recommend(observation))
+
+    def test_recommendations_do_not_advance_the_dialogue_shooting_phase(self) -> None:
+        observation = observe(make_snapshot(player=PLAYER))
+        self.assertIn(Action.SHOOT, self.policy.recommend(observation))
+        self.assertIn(Action.SHOOT, self.policy.recommend(observation))
+
+        self.policy.commit(Action.NONE, frames=0)
+
+        self.assertNotIn(Action.SHOOT, self.policy.recommend(observation))
+        self.assertNotIn(Action.SHOOT, self.policy.recommend(observation))
 
     def test_does_not_bomb_a_bullet_it_has_room_to_avoid(self) -> None:
         # The old rule bombed anything inside 24 px; here there is room to move.

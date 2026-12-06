@@ -12,7 +12,7 @@ import statistics
 from auto_th10 import Settings, Th10Env
 
 from .loop import EpisodeResult, run_episodes
-from .policy import POLICIES
+from .policy import POLICIES, EvasivePolicy
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -38,7 +38,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.episodes < 1:
+        parser.error("--episodes must be positive")
+    if args.max_steps is not None and args.max_steps < 1:
+        parser.error("--max-steps must be positive")
+    if args.max_steps is not None and args.episodes > 1:
+        parser.error(
+            "--max-steps requires a single episode; a capped run cannot be "
+            "restarted as an independent trajectory"
+        )
     settings = Settings.for_episodes(args.episodes)
     policy = POLICIES[args.policy]()
     results: list[EpisodeResult] = []
@@ -49,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
             policy,
             args.episodes,
             max_steps=args.max_steps,
+            on_reset=policy.reset if isinstance(policy, EvasivePolicy) else None,
             on_episode=results.append,
         )
 

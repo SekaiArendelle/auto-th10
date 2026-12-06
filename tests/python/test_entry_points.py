@@ -12,6 +12,7 @@ from fakes import FakeSession, make_bullet, make_enemy, make_environment, make_l
 from training import collect, evaluate
 from training.dataset import SCHEMA_VERSION, to_row
 from training.loop import EpisodeResult, Step
+from training.policy import EvasivePolicy, FixedPolicy, RandomPolicy
 
 
 class EvaluateTests(unittest.TestCase):
@@ -46,6 +47,79 @@ class EvaluateTests(unittest.TestCase):
             evaluate.report(results, as_json=False)
 
         self.assertIn("step_limit", buffer.getvalue())
+
+    def test_invalid_limits_are_refused_before_building_policy_or_environment(self) -> None:
+        for options in (
+            ["--episodes", "0"],
+            ["--max-steps", "0"],
+            ["--episodes", "2", "--max-steps", "1"],
+        ):
+            factory = mock.Mock()
+            with (
+                self.subTest(options=options),
+                mock.patch.object(evaluate, "Th10Env") as environment,
+                mock.patch.dict(evaluate.POLICIES, {"evasive": factory}),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                evaluate.main(options)
+            self.assertEqual(raised.exception.code, 2)
+            environment.assert_not_called()
+            factory.assert_not_called()
+
+    def test_evasive_successful_episodes_reset_cooldown_and_dialogue_phase(self) -> None:
+        clear = make_snapshot(player=(0.0, 400.0), power=20)
+        dangerous = replace(clear, enemy_bullets=(make_bullet(0.0, 400.0),))
+        terminal = replace(clear, lives=-1, game_over=True)
+        episode = (clear, dangerous, clear, terminal)
+        env = make_environment(FakeSession(snapshots=episode + episode))
+        policy = EvasivePolicy()
+        native_step = env.step
+        actions = []
+
+        def step(action: Action) -> object:
+            actions.append(action)
+            return native_step(action)
+
+        with (
+            mock.patch.dict(evaluate.POLICIES, {"evasive": lambda: policy}),
+            mock.patch.object(evaluate, "Th10Env", return_value=env),
+            mock.patch.object(env, "step", side_effect=step),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(evaluate.main(["--episodes", "2"]), 0)
+
+        self.assertEqual([bool(action & Action.BOMB) for action in actions], [False, True, False] * 2)
+        self.assertTrue(all(action & Action.SHOOT for action in actions))
+
+    def test_fixed_and_random_keep_their_phase_and_random_stream_across_episodes(self) -> None:
+        snapshot = make_snapshot()
+        terminal = replace(snapshot, lives=-1, game_over=True)
+        for name, factory in (
+            ("fixed", lambda: FixedPolicy(
+                (Action.LEFT, Action.RIGHT, Action.UP), frames_per_action=1,
+            )),
+            ("random", lambda: RandomPolicy(seed=31)),
+        ):
+            with self.subTest(policy=name):
+                baseline = factory()
+                expected = [baseline.decide(observe(snapshot)) for _ in range(4)]
+                env = make_environment(FakeSession(snapshots=(snapshot, terminal) * 4))
+                native_step = env.step
+                actions = []
+
+                def step(action: Action) -> object:
+                    actions.append(action)
+                    return native_step(action)
+
+                with (
+                    mock.patch.dict(evaluate.POLICIES, {name: factory}),
+                    mock.patch.object(evaluate, "Th10Env", return_value=env),
+                    mock.patch.object(env, "step", side_effect=step),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(evaluate.main(["--policy", name, "--episodes", "4"]), 0)
+                self.assertEqual(actions, expected)
 
     def test_a_runtime_refusal_keeps_its_traceback_and_closes_the_env(self) -> None:
         env = mock.MagicMock()
@@ -285,6 +359,33 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([row["episode"] for row in rows], [0, 0, 0, 1, 1, 1])
         self.assertEqual([bool(row["action"] & Action.BOMB) for row in rows], [False, True, False] * 2)
         self.assertTrue(all(row["action"] & Action.SHOOT for row in rows))
+
+    def test_collection_keeps_teacher_state_until_the_next_successful_reset(self) -> None:
+        for capped in (False, True):
+            with self.subTest(capped=capped), tempfile.TemporaryDirectory() as directory:
+                dangerous = make_snapshot(
+                    player=(0.0, 400.0), power=20,
+                    enemy_bullets=(make_bullet(0.0, 400.0),),
+                )
+                terminal = replace(dangerous, lives=-1, game_over=True)
+                snapshots = (dangerous,) if capped else (dangerous, terminal)
+                env = make_environment(FakeSession(snapshots=snapshots))
+                output = pathlib.Path(directory) / "episode.jsonl"
+                options = ["--out", str(output)]
+                if capped:
+                    options += ["--max-steps", "1"]
+                with (
+                    mock.patch.object(collect, "run_episodes", wraps=collect.run_episodes) as runner,
+                    mock.patch.object(collect, "Th10Env", return_value=env),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(collect.main(options), 0)
+                rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(rows[0]["action"] & Action.BOMB)
+                self.assertEqual(rows[0]["terminated"], not capped)
+                policy = runner.call_args.args[1]
+                self.assertFalse(policy.decide(observe(dangerous)) & Action.BOMB)
 
     def test_fixed_and_random_collection_keep_their_original_actions(self) -> None:
         from training.policy import FixedPolicy, RandomPolicy

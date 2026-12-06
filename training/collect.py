@@ -102,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
 
         results = run_episodes(
             env, policy, args.episodes, max_steps=args.max_steps, on_step=record,
-            on_episode=policy.on_episode if isinstance(policy, EvasiveCollectionPolicy) else None,
+            on_reset=policy.reset if isinstance(policy, EvasiveCollectionPolicy) else None,
         )
 
     incomplete = [result.episode for result in results if result.ending != "game_over"]

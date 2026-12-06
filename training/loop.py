@@ -63,12 +63,15 @@ def run_episode(
     max_steps: int | None = 3600,
     reward_fn: RewardFn = score_delta,
     on_step: StepHook | None = None,
+    on_reset: Callable[[], None] | None = None,
 ) -> EpisodeResult:
     """Plays one episode: reset, then step until the run ends or the cap is hit.
 
     `max_steps` is a guard, not a limit anybody should reach: one minute of play
     at 60 frames is 3600 decisions. `None` drops the guard and runs until the
-    run ends on its own.
+    run ends on its own. `on_reset` starts independent policy history after a
+    successful environment reset, before the first decision. A cap alone does
+    not establish an independent trajectory for a later call.
     """
     if max_steps is not None and max_steps < 1:
         raise ValueError("max_steps must be positive")
@@ -79,6 +82,8 @@ def run_episode(
     steps = 0
 
     try:
+        if on_reset is not None:
+            on_reset()
         while max_steps is None or steps < max_steps:
             steps += 1
             action = policy.decide(observation)
@@ -131,16 +136,21 @@ def run_episodes(
     max_steps: int | None = 3600,
     reward_fn: RewardFn = score_delta,
     on_step: StepHook | None = None,
+    on_reset: Callable[[], None] | None = None,
     on_episode: EpisodeHook | None = None,
 ) -> list[EpisodeResult]:
     """Runs `episodes` episodes back to back and returns what each one did.
 
     What happens between the episodes is the environment's business: with
     OnDeath.STOP the next reset() refuses a finished run, and with OnDeath.RESTART
-    it drives the game back into a stage.
+    it drives the game back into a stage. With `on_reset`, multiple episodes
+    must run to their endings: a capped run keeps playing after stop(), so its
+    next reset may continue that run or restart one that died in the meantime.
     """
     if episodes < 1:
         raise ValueError("episodes must be positive")
+    if on_reset is not None and episodes > 1 and max_steps is not None:
+        raise ValueError("max_steps with on_reset requires a single episode")
     results = []
     for episode in range(episodes):
         result = run_episode(
@@ -150,6 +160,7 @@ def run_episodes(
             max_steps=max_steps,
             reward_fn=reward_fn,
             on_step=on_step,
+            on_reset=on_reset,
         )
         results.append(result)
         if on_episode is not None:

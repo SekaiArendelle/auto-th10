@@ -505,8 +505,8 @@ def main(argv: list[str] | None = None) -> int:
             more_dagger = dagger_completed < args.dagger_iterations and not phase_ready
             if rollout.terminated or rollout.truncated:
                 if more_dagger or (phase_ready and more_ppo):
-                    teacher.reset()
                     features, _ = env.reset()
+                    teacher.reset()
                     live_episode = True
             else:
                 features = result.next_features

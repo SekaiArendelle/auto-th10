@@ -2,14 +2,14 @@
 
 from auto_th10 import Action, Observation
 
-from .loop import EpisodeResult, Step
+from .loop import Step
 from .policy import EvasivePolicy
 from .rl.actions import decode_action, encode_action
 from .rl.features import FeatureSpec
 from .rl.teacher import EvasiveTeacher
 from .shooting import shoot_action
 
-TEACHER_SEMANTICS_VERSION = "bounded-observation-actual-feedback-episode-reset-v1"
+TEACHER_SEMANTICS_VERSION = "bounded-observation-actual-feedback-episode-reset-v2"
 
 
 class EvasiveCollectionPolicy:
@@ -45,7 +45,3 @@ class EvasiveCollectionPolicy:
         """Discard cooldown, pending advice and shooting phase for a new episode."""
         self.teacher.reset()
         self._decisions = 0
-
-    def on_episode(self, result: EpisodeResult) -> None:
-        """The existing loop hook marks independent episodes, including a cap."""
-        self.reset()

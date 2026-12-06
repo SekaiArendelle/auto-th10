@@ -1,3 +1,4 @@
+from dataclasses import replace
 import random
 import unittest
 from unittest import mock
@@ -5,7 +6,7 @@ from unittest import mock
 import numpy as np
 import torch
 
-from auto_th10 import Action
+from auto_th10 import Action, GameplayNotActive, Snapshot
 from auto_th10 import env as env_module
 from fakes import FakeSession, make_bullet, make_environment, make_snapshot
 from training.policy import EvasivePolicy
@@ -364,6 +365,68 @@ class DaggerTests(unittest.TestCase):
             first.rollout.next_episode_frames,
         )
         self.assertTrue(restored.state_dict()["episode_teacher_only"])
+
+    def test_one_teacher_keeps_cooldown_across_two_rollouts_pause_resume_and_stage_gap(self) -> None:
+        class StageGapSession(FakeSession):
+            stage_gap: bool = False
+            stage_gaps: int = 0
+
+            def snapshot(self) -> Snapshot:
+                if self.stage_gap:
+                    self.stage_gap = False
+                    self.stage_gaps += 1
+                    self._frame_value = 0
+                    raise GameplayNotActive("the next stage has not loaded")
+                return super().snapshot()
+
+        snapshot = make_snapshot(
+            player=(0.0, 400.0), power=20,
+            enemy_bullets=(make_bullet(0.0, 400.0),),
+        )
+        session = StageGapSession(snapshots=(snapshot,))
+        env = self.make_env(session)
+        features, _ = env.reset()
+        teacher = EvasiveTeacher(EvasivePolicy(bomb_cooldown_frames=12))
+        model = ActorCritic(ModelSpec(features.size, hidden_sizes=(8,)))
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+        buffer = DaggerBuffer()
+        rng = random.Random(3)
+        paused = []
+        with mock.patch.object(teacher, "reset", wraps=teacher.reset) as reset_teacher:
+            first = run_dagger_iteration(
+                env, model, teacher, optimizer, buffer, features,
+                horizon=1, beta=1.0, batch_size=1, update_steps=0, rng=rng,
+                after_updates=lambda *_: paused.append(session.paused),
+            )
+            self.assertFalse(session.paused)
+            session.stage_gap = True
+            session._snapshots = [replace(snapshot, lives=3)]
+            second = run_dagger_iteration(
+                env, model, teacher, optimizer, buffer, first.next_features,
+                horizon=12, beta=1.0, batch_size=1, update_steps=0, rng=rng,
+                after_updates=lambda *_: paused.append(session.paused),
+            )
+
+        self.assertEqual([sample.teacher_action.bomb for sample in first.rollout.samples], [True])
+        self.assertEqual(
+            [sample.teacher_action.bomb for sample in second.rollout.samples],
+            [False] * 11 + [True],
+        )
+        self.assertEqual(
+            [sample.executed_action.bomb for sample in second.rollout.samples],
+            [False] * 11 + [True],
+        )
+        self.assertEqual(first.rollout.next_episode_frames, 2)
+        self.assertEqual([sample.frames for sample in second.rollout.samples], [1] * 12)
+        self.assertEqual([sample.episode_frames for sample in second.rollout.samples], list(range(3, 15)))
+        self.assertEqual(second.rollout.next_episode_frames, 15)
+        self.assertEqual(env.env.frames, 15)
+        self.assertEqual(session.stage_gaps, 1)
+        self.assertEqual(env.raw_observation.snapshot.lives, 3)
+        self.assertEqual(paused, [True, True])
+        self.assertFalse(session.paused)
+        self.assertEqual(session.inputs.count(Action.ESCAPE), 2)
+        reset_teacher.assert_not_called()
 
     def test_epoch_failure_keeps_the_pause_and_skips_final_callback(self) -> None:
         session = self.dangerous_session()
