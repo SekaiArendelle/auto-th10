@@ -1,4 +1,5 @@
 import contextlib
+from dataclasses import replace
 import io
 import json
 import pathlib
@@ -7,7 +8,7 @@ import unittest
 from unittest import mock
 
 from auto_th10 import Action, NotInStage, Point
-from fakes import make_bullet, make_enemy, make_laser, make_snapshot, observe
+from fakes import FakeSession, make_bullet, make_enemy, make_environment, make_laser, make_snapshot, observe
 from training import collect, evaluate
 from training.dataset import SCHEMA_VERSION, to_row
 from training.loop import EpisodeResult, Step
@@ -87,7 +88,9 @@ class CollectTests(unittest.TestCase):
     def test_the_row_carries_both_sides_of_the_transition(self) -> None:
         row = to_row(self.step)
 
-        self.assertEqual(row["schema_version"], SCHEMA_VERSION)
+        self.assertEqual(row["schema_version"], 2)
+        self.assertEqual(SCHEMA_VERSION, 2)
+        self.assertEqual(row["frames"], 1)
         self.assertEqual(row["observation"]["score"], 42)
         self.assertEqual(row["observation"]["player"], {"x": 10.0, "y": 20.0})
         self.assertEqual(row["next_observation"]["score"], 44)
@@ -129,7 +132,76 @@ class CollectTests(unittest.TestCase):
         args = collect.build_parser().parse_args([])
 
         self.assertIsNone(args.out)
+        self.assertIsNone(args.max_steps)
         self.assertEqual(collect.DEFAULT_DIRECTORY.name, "runs")
+
+    def test_zero_frame_terminal_is_serialized_without_a_minimum(self) -> None:
+        terminal = replace(self.step, terminated=True, frames=0)
+
+        self.assertEqual(to_row(terminal)["frames"], 0)
+
+    def test_default_collection_records_the_full_episode(self) -> None:
+        from training.demonstrations import load_demonstrations_with_summary
+        from training.rl.features import FeatureSpec
+
+        env = make_environment(FakeSession(snapshots=(
+            make_snapshot(), make_snapshot(score=1),
+            make_snapshot(score=2), make_snapshot(lives=-1, game_over=True),
+        )))
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "complete.jsonl"
+            with (
+                mock.patch.object(collect, "Th10Env", return_value=env),
+                contextlib.redirect_stdout(io.StringIO()) as report,
+            ):
+                self.assertEqual(collect.main(["--policy", "fixed", "--out", str(output)]), 0)
+            _, summary = load_demonstrations_with_summary(output, feature_spec=FeatureSpec())
+            self.assertEqual(summary.transitions, 3)
+            self.assertEqual(summary.completed_episodes, 1)
+            self.assertEqual(summary.incomplete_episodes, ())
+            self.assertNotIn("incomplete episode", report.getvalue())
+
+    def test_optional_limit_reports_an_incomplete_usable_prefix(self) -> None:
+        from training.demonstrations import load_demonstrations_with_summary
+        from training.rl.features import FeatureSpec
+
+        env = make_environment(FakeSession(snapshots=(make_snapshot(),)))
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "prefix.jsonl"
+            with (
+                mock.patch.object(collect, "Th10Env", return_value=env),
+                contextlib.redirect_stdout(io.StringIO()) as report,
+            ):
+                collect.main(["--policy", "fixed", "--max-steps", "2", "--out", str(output)])
+            _, summary = load_demonstrations_with_summary(output, feature_spec=FeatureSpec())
+            self.assertEqual(summary.transitions, 2)
+            self.assertEqual(summary.incomplete_episodes, (0,))
+            self.assertIn("incomplete episode(s): [0]", report.getvalue())
+
+    def test_existing_output_is_refused_before_opening_the_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "existing.jsonl"
+            output.write_bytes(b"original teacher data\n")
+            with (
+                mock.patch.object(collect, "Th10Env") as environment,
+                self.assertRaises(FileExistsError),
+            ):
+                collect.main(["--out", str(output)])
+            environment.assert_not_called()
+            self.assertEqual(output.read_bytes(), b"original teacher data\n")
+
+    def test_invalid_limits_are_refused_before_creating_files_or_game_objects(self) -> None:
+        for options in (["--max-steps", "0"], ["--episodes", "0"], ["--episodes", "2", "--max-steps", "1"]):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as directory:
+                output = pathlib.Path(directory) / "rows.jsonl"
+                with (
+                    mock.patch.object(collect, "Th10Env") as environment,
+                    contextlib.redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit),
+                ):
+                    collect.main(["--out", str(output), *options])
+                environment.assert_not_called()
+                self.assertFalse(output.exists())
 
     def test_a_runtime_refusal_keeps_its_traceback_and_closes_the_env(self) -> None:
         env = mock.MagicMock()

@@ -23,6 +23,8 @@ from training.rl import (
     load_checkpoint,
     save_checkpoint,
 )
+from training.rl.curriculum import CurriculumSpec, TeacherCurriculum
+from training.rl.actions import ModelAction
 
 
 class _FakeEnv:
@@ -34,6 +36,9 @@ class _FakeEnv:
     def reset(self, *, seed: int | None = None) -> tuple[str, dict[str, object]]:
         del seed
         return "features", {}
+
+    def pause(self) -> tuple[str, dict[str, object]]:
+        return "paused", {}
 
     def close(self) -> None:
         self.closed = True
@@ -51,7 +56,11 @@ class TrainEntryPointTests(unittest.TestCase):
     def test_defaults_run_finite_dagger_then_unbounded_ppo(self) -> None:
         args = train.build_parser().parse_args([])
 
-        self.assertEqual(args.dagger_iterations, 100)
+        self.assertEqual(args.dagger_iterations, 500)
+        self.assertEqual(args.curriculum, "gated")
+        self.assertEqual(args.imitation_epochs, 1)
+        self.assertEqual(args.reward_mode, "score")
+        self.assertEqual(args.gamma, 0.99999)
         self.assertIsNone(args.ppo_iterations)
         self.assertEqual(args.horizon, 1024)
         self.assertEqual(args.beta, 1.0)
@@ -232,7 +241,7 @@ class TrainEntryPointTests(unittest.TestCase):
             contextlib.redirect_stdout(stdout),
         ):
             code = train.main(
-                ["--dagger-iterations", "2", "--ppo-iterations", "0"]
+                ["--dagger-iterations", "2", "--ppo-iterations", "0", "--curriculum", "fixed"]
             )
 
         self.assertEqual(code, 0)
@@ -297,7 +306,7 @@ class TrainEntryPointTests(unittest.TestCase):
             mock.patch.object(train, "_publish_checkpoint") as publish,
         ):
             code = train.main(
-                ["--dagger-iterations", "1", "--ppo-iterations", "1"]
+                ["--dagger-iterations", "1", "--ppo-iterations", "1", "--curriculum", "fixed"]
             )
 
         self.assertEqual(code, 0)
@@ -351,6 +360,7 @@ class TrainEntryPointTests(unittest.TestCase):
             saved_args = train.build_parser().parse_args([])
             saved_args.dagger_iterations = 2
             saved_args.ppo_iterations = 2
+            saved_args.curriculum = "fixed"
             feature_spec = FeatureSpec()
             action_spec = ActionSpec()
             model_spec = ModelSpec(feature_spec.size, hidden_sizes=(8,))
@@ -453,6 +463,7 @@ class TrainEntryPointTests(unittest.TestCase):
         saved_args = train.build_parser().parse_args([])
         saved_args.dagger_iterations = 2
         saved_args.ppo_iterations = 5
+        saved_args.curriculum = "fixed"
         feature_spec = FeatureSpec()
         state = train._training_state(
             saved_args,
@@ -518,7 +529,7 @@ class TrainEntryPointTests(unittest.TestCase):
             boundary_frames=1,
             episode_frames=11,
         )
-        iteration = SimpleNamespace(rollout=terminal, next_features="terminal")
+        iteration = SimpleNamespace(rollout=terminal, next_features="terminal", updates=())
 
         def run_iteration(*args: object, **kwargs: object) -> object:
             del args
@@ -533,7 +544,7 @@ class TrainEntryPointTests(unittest.TestCase):
             mock.patch.object(train, "_publish_checkpoint"),
         ):
             code = train.main(
-                ["--dagger-iterations", "1", "--ppo-iterations", "0"]
+                ["--dagger-iterations", "1", "--ppo-iterations", "0", "--curriculum", "fixed"]
             )
 
         self.assertEqual(code, 0)
@@ -548,6 +559,241 @@ class TrainEntryPointTests(unittest.TestCase):
             ),
             any_order=True,
         )
+
+    def test_gated_budget_never_forces_ppo_and_checkpoint_can_resume(self) -> None:
+        env = _FakeEnv()
+        sample = SimpleNamespace(
+            features=None,
+            teacher_action=ModelAction(0, True),
+            teacher_safe_movements=(True,) + (False,) * 16,
+            learner_action=ModelAction(0, False),
+            executed_action=ModelAction(0, True),
+            used_teacher=True,
+            reward=0.0,
+            frames=1,
+            episode_frames=1,
+            terminated=False,
+            truncated=False,
+        )
+        rollout = SimpleNamespace(
+            samples=(sample,), terminated=False, truncated=False,
+            boundary_reward=0.0, boundary_frames=0, episode_frames=1,
+            next_episode_frames=None,
+        )
+        result = SimpleNamespace(rollout=rollout, next_features="after", updates=())
+
+        def run_iteration(*args: object, **kwargs: object) -> object:
+            del args
+            self.assertEqual(kwargs["beta"], 1.0)
+            self.assertEqual(kwargs["imitation_epochs"], 1)
+            kwargs["after_updates"](rollout, ())
+            return result
+
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                mock.patch.object(train, "MemoryGymEnv", return_value=env),
+                mock.patch.object(train, "run_dagger_iteration", side_effect=run_iteration),
+                mock.patch.object(train, "run_ppo_iteration") as ppo,
+            ):
+                code = train.main([
+                    "--dagger-iterations", "1", "--ppo-iterations", "1",
+                    "--checkpoint-dir", directory,
+                ])
+            checkpoint = load_checkpoint(pathlib.Path(directory) / "latest.pt")
+            restored_args = train.build_parser().parse_args([])
+            train._restore_training_state(restored_args, checkpoint, schedule_overrides=set())
+            curriculum = train._curriculum_for_run(restored_args, checkpoint, beta=checkpoint.beta)
+
+        self.assertEqual(code, 0)
+        ppo.assert_not_called()
+        self.assertEqual(checkpoint.training_state["phase"], "dagger")
+        self.assertEqual(checkpoint.training_state["config"]["reward_mode"], "score")
+        self.assertEqual(curriculum.warmup_teacher_samples, 1)
+        self.assertFalse(curriculum.ready_for_ppo)
+        self.assertIn("source_sha256", checkpoint.training_state["provenance"])
+
+    def test_gated_handoff_uses_saved_thresholds_and_runs_ppo_only_when_ready(self) -> None:
+        env = _FakeEnv()
+        env.raw_observation = SimpleNamespace(snapshot=SimpleNamespace(score=0))
+        sample = SimpleNamespace(
+            teacher_action=ModelAction(0, True), learner_action=ModelAction(0, True),
+            executed_action=ModelAction(0, True), used_teacher=True,
+            teacher_safe_movements=(True,) + (False,) * 16,
+            reward=0.0, frames=1, episode_frames=1,
+        )
+        rollout = SimpleNamespace(
+            samples=(sample,), terminated=False, truncated=False,
+            boundary_reward=0.0, boundary_frames=0, episode_frames=1,
+            next_episode_frames=None,
+        )
+        result = SimpleNamespace(rollout=rollout, next_features="ready", updates=())
+        ppo_rollout = SimpleNamespace(
+            samples=(), terminated=False, boundary_reward=0.0, boundary_frames=0,
+            episode_frames=1, resume_reward=0.0, resume_frames=0,
+        )
+        updates = (SimpleNamespace(total=0.0, policy=0.0, value=0.0, entropy=0.0,
+                                   approximate_kl=0.0, clip_fraction=0.0),)
+
+        def run_dagger(*args: object, **kwargs: object) -> object:
+            kwargs["after_updates"](rollout, ())
+            return result
+
+        def run_ppo(*args: object, **kwargs: object) -> object:
+            kwargs["prepare_updates"](ppo_rollout, updates)
+            kwargs["after_updates"](ppo_rollout, updates)
+            return SimpleNamespace(rollout=ppo_rollout, next_features="after-ppo")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            config = root / "smoke.json"
+            config.write_text(json.dumps(dict(
+                warmup_episodes=0, warmup_samples=0, min_validation_samples=1,
+                min_danger_samples=1, min_bomb_positives=1,
+                validation_window=1, required_passes=1, beta_min=1.0,
+            )), encoding="utf-8")
+            with (
+                mock.patch.object(train, "MemoryGymEnv", return_value=env),
+                mock.patch.object(train, "run_dagger_iteration", side_effect=run_dagger),
+                mock.patch.object(train, "run_ppo_iteration", side_effect=run_ppo) as ppo,
+            ):
+                code = train.main([
+                    "--dagger-iterations", "2", "--ppo-iterations", "1",
+                    "--curriculum-config", str(config), "--checkpoint-dir", str(root / "new"),
+                ])
+            checkpoint = load_checkpoint(root / "new/latest.pt")
+
+        self.assertEqual(code, 0)
+        ppo.assert_called_once()
+        self.assertEqual(checkpoint.training_state["phase"], "ppo")
+        self.assertTrue(TeacherCurriculum.from_state_dict(checkpoint.training_state["curriculum"]).ready_for_ppo)
+        self.assertEqual(checkpoint.training_state["dagger_completed"], 1)
+        self.assertEqual(checkpoint.training_state["ppo_completed"], 1)
+
+    def test_pause_resume_frames_do_not_disqualify_a_complete_teacher_episode(self) -> None:
+        env = _FakeEnv()
+        env.raw_observation = SimpleNamespace(snapshot=SimpleNamespace(score=0))
+        counter = 0
+
+        def rollout(frames: int, *, terminal: bool, next_frames: int) -> object:
+            sample = SimpleNamespace(
+                teacher_action=ModelAction(0, True), learner_action=ModelAction(1, False),
+                executed_action=ModelAction(0, True), used_teacher=True,
+                teacher_safe_movements=(True,) + (False,) * 16,
+                reward=0.0, frames=1, episode_frames=frames,
+            )
+            return SimpleNamespace(
+                samples=(sample,), terminated=terminal, truncated=False,
+                boundary_reward=0.0, boundary_frames=0, episode_frames=frames,
+                next_episode_frames=next_frames,
+            )
+
+        def run_iteration(*args: object, **kwargs: object) -> object:
+            nonlocal counter
+            counter += 1
+            if counter == 1:
+                kwargs["after_updates"](rollout(1, terminal=False, next_frames=2), ())
+                final = rollout(1, terminal=False, next_frames=5)
+            else:
+                final = rollout(6, terminal=True, next_frames=6)
+                kwargs["after_updates"](final, ())
+            return SimpleNamespace(rollout=final, next_features="after", updates=())
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            config = root / "curriculum.json"
+            config.write_text(json.dumps(dict(warmup_episodes=1, warmup_samples=2)), encoding="utf-8")
+            with (
+                mock.patch.object(train, "MemoryGymEnv", return_value=env),
+                mock.patch.object(train, "run_dagger_iteration", side_effect=run_iteration),
+            ):
+                code = train.main([
+                    "--dagger-iterations", "2", "--ppo-iterations", "0",
+                    "--curriculum-config", str(config), "--checkpoint-dir", str(root / "new"),
+                ])
+            checkpoint = load_checkpoint(root / "new/latest.pt")
+        curriculum = TeacherCurriculum.from_state_dict(checkpoint.training_state["curriculum"])
+        self.assertEqual(code, 0)
+        self.assertEqual(curriculum.warmup_episodes, 1)
+        self.assertEqual(curriculum.warmup_teacher_samples, 2)
+        self.assertTrue(curriculum.warmup_complete)
+        self.assertFalse(curriculum.ready_for_ppo)
+
+    def test_provenance_keeps_original_artifact_hashes_across_resume(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            initial, demo = root / "initial.pt", root / "demo.jsonl"
+            initial.write_bytes(b"original weights")
+            demo.write_bytes(b"original demonstration")
+            args = train.build_parser().parse_args([
+                "--initialize", str(initial), "--demonstrations", str(demo),
+            ])
+            origin = train._source_provenance(args)
+            initial.write_bytes(b"changed afterwards")
+            demo.write_bytes(b"changed afterwards")
+            latest = root / "latest.pt"
+            latest.write_bytes(b"saved training checkpoint")
+            resumed_args = train.build_parser().parse_args([
+                "--resume", "--checkpoint-dir", str(root),
+            ])
+            resumed = train._source_provenance(
+                resumed_args, checkpoint=SimpleNamespace(training_state={"provenance": origin})
+            )
+            self.assertEqual(resumed["resume_checkpoint_sha256"], train._artifact_sha256(latest))
+        self.assertEqual(resumed["initialized_from"], origin["initialized_from"])
+        self.assertEqual(resumed["initialized_sha256"], origin["initialized_sha256"])
+        self.assertEqual(resumed["demonstrations_sha256"], origin["demonstrations_sha256"])
+        self.assertEqual(
+            resumed["history"], [{key: value for key, value in origin.items() if key != "history"}]
+        )
+
+    def test_legacy_resume_preserves_legacy_reward_and_schedule(self) -> None:
+        args = train.build_parser().parse_args([])
+        state = train._training_state(
+            args, phase="ppo", iteration=2, dagger_completed=1, ppo_completed=1,
+            beta=0.05, buffer=DaggerBuffer(), feature_size=FeatureSpec().size,
+            rng=random.Random(3),
+        )
+        state["state_version"] = 3
+        state["config"] = {key: state["config"][key] for key in train._LEGACY_TRAINING_CONFIG_KEYS}
+        state.pop("curriculum")
+        state.pop("provenance")
+        checkpoint = SimpleNamespace(training_state=state, iteration=2, beta=0.05)
+        restored = train.build_parser().parse_args([])
+
+        train._restore_training_state(restored, checkpoint, schedule_overrides=set())
+
+        self.assertEqual(restored.reward_mode, "shaped")
+        self.assertEqual(restored.curriculum, "fixed")
+        self.assertEqual(restored.imitation_epochs, 0)
+        self.assertEqual(restored.gamma, args.gamma)
+        self.assertIsNone(train._curriculum_for_run(restored, checkpoint, beta=0.05))
+
+    def test_initialize_is_new_training_and_does_not_load_optimizer(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            spec = FeatureSpec(max_bullets=1)
+            model_spec = ModelSpec(spec.size, hidden_sizes=(8,))
+            model = ActorCritic(model_spec)
+            optimizer = torch.optim.Adam(model.parameters(), lr=0.12)
+            initial = root / "initial.pt"
+            save_checkpoint(
+                initial, iteration=9, beta=0.2, feature_spec=spec,
+                action_spec=ActionSpec(), model_spec=model_spec,
+                model=model, optimizer=optimizer,
+            )
+            env = _FakeEnv()
+            with (
+                mock.patch.object(train, "MemoryGymEnv", return_value=env),
+                mock.patch.object(train, "run_dagger_iteration", side_effect=KeyboardInterrupt) as run,
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = train.main([
+                    "--initialize", str(initial), "--checkpoint-dir", str(root / "new"),
+                ])
+        self.assertEqual(code, 130)
+        self.assertEqual(run.call_args.kwargs["beta"], 1.0)
+        self.assertEqual(run.call_args.args[3].param_groups[0]["lr"], 3e-4)
+        self.assertEqual(run.call_args.args[1].spec, model_spec)
 
     def test_hyperparameters_name_the_fixed_input_backend(self) -> None:
         args = train.build_parser().parse_args([])

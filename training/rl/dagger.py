@@ -48,6 +48,12 @@ class DaggerSample:
 
 @dataclass(frozen=True, slots=True)
 class DaggerRollout:
+    """Recorded decisions plus the verified continuation position, when known.
+
+    ``next_episode_frames`` includes live pause/resume frames without assigning
+    them to a policy action or changing the existing boundary reward fields.
+    """
+
     samples: tuple[DaggerSample, ...]
     next_features: np.ndarray
     terminated: bool
@@ -55,6 +61,7 @@ class DaggerRollout:
     boundary_reward: float
     boundary_frames: int
     episode_frames: int
+    next_episode_frames: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,29 +282,53 @@ class DaggerBuffer:
             chosen = rng.choices(positives, k=positive_count)
             chosen.extend(rng.choices(negatives, k=negative_count))
         rng.shuffle(chosen)
-        observations = torch.as_tensor(
-            np.stack([sample.features for sample in chosen]),
+        return _imitation_batch(chosen, device=device)
+
+    def iter_batches(
+        self,
+        batch_size: int,
+        *,
+        rng: random.Random,
+        device: torch.device | str = "cpu",
+    ) -> Iterable[ImitationBatch]:
+        """Shuffle one snapshot without replacement, including the final tail.
+
+        Each stored row appears exactly once. A new call starts a new epoch;
+        unlike ``sample``, this does not rebalance or repeat rare bomb rows.
+        """
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int):
+            raise TypeError("batch_size must be an integer")
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        samples = list(self._samples)
+        rng.shuffle(samples)
+        for start in range(0, len(samples), batch_size):
+            yield _imitation_batch(samples[start : start + batch_size], device=device)
+
+
+def _imitation_batch(
+    samples: list[DaggerSample], *, device: torch.device | str
+) -> ImitationBatch:
+    return ImitationBatch(
+        observations=torch.as_tensor(
+            np.stack([sample.features for sample in samples]),
             dtype=torch.float32,
             device=device,
-        )
-        actions = torch.tensor(
+        ),
+        teacher_actions=torch.tensor(
             [
                 (sample.teacher_action.movement, int(sample.teacher_action.bomb))
-                for sample in chosen
+                for sample in samples
             ],
             dtype=torch.long,
             device=device,
-        )
-        safe_movements = torch.tensor(
-            [sample.teacher_safe_movements for sample in chosen],
+        ),
+        teacher_safe_movements=torch.tensor(
+            [sample.teacher_safe_movements for sample in samples],
             dtype=torch.bool,
             device=device,
-        )
-        return ImitationBatch(
-            observations=observations,
-            teacher_actions=actions,
-            teacher_safe_movements=safe_movements,
-        )
+        ),
+    )
 
 
 def _buffer_tensor(
@@ -422,6 +453,7 @@ def run_dagger_iteration(
     beta: float,
     batch_size: int,
     update_steps: int,
+    imitation_epochs: int = 0,
     bomb_fraction: float | None = None,
     bomb_positive_weight: float = 4.0,
     safe_movement_coefficient: float = 0.25,
@@ -431,7 +463,11 @@ def run_dagger_iteration(
     ]
     | None = None,
 ) -> DaggerIteration:
-    """Collect a horizon, pause a live game, update, then safely resume it."""
+    """Collect, pause, apply random updates and full-buffer epochs, then resume.
+
+    ``after_updates`` runs once after both kinds of update, inside the same
+    paused transaction. Failed updates or callbacks leave a live game paused.
+    """
     if env.max_steps is not None:
         raise ValueError(
             "DAgger uses horizon for rollout boundaries; max_steps truncation "
@@ -441,6 +477,10 @@ def run_dagger_iteration(
         raise TypeError("update_steps must be an integer")
     if update_steps < 0:
         raise ValueError("update_steps must not be negative")
+    if isinstance(imitation_epochs, bool) or not isinstance(imitation_epochs, int):
+        raise TypeError("imitation_epochs must be an integer")
+    if imitation_epochs < 0:
+        raise ValueError("imitation_epochs must not be negative")
     rollout = collect_dagger_rollout(
         env,
         model,
@@ -462,20 +502,17 @@ def run_dagger_iteration(
                 boundary_reward=float(info["reward/total"]),
                 boundary_frames=int(info["delta_frames"]),
                 episode_frames=int(info["frames"]),
+                next_episode_frames=int(info["frames"]),
             )
             live = False
         else:
             teacher.advance(frames=int(info["delta_frames"]))
+            rollout = replace(rollout, next_episode_frames=int(info["frames"]))
     updates: list[ImitationMetrics] = []
     try:
         device = next(model.parameters()).device
-        for _ in range(update_steps):
-            batch = buffer.sample(
-                batch_size,
-                bomb_fraction=bomb_fraction,
-                rng=rng,
-                device=device,
-            )
+
+        def update(batch: ImitationBatch) -> None:
             updates.append(
                 update_imitation(
                     model,
@@ -487,6 +524,19 @@ def run_dagger_iteration(
                     bomb_positive_weight=bomb_positive_weight,
                 )
             )
+
+        for _ in range(update_steps):
+            update(
+                buffer.sample(
+                    batch_size,
+                    bomb_fraction=bomb_fraction,
+                    rng=rng,
+                    device=device,
+                )
+            )
+        for _ in range(imitation_epochs):
+            for batch in buffer.iter_batches(batch_size, rng=rng, device=device):
+                update(batch)
         update_results = tuple(updates)
         if after_updates is not None:
             after_updates(rollout, update_results)
@@ -504,6 +554,7 @@ def run_dagger_iteration(
                 boundary_reward=float(info["reward/total"]),
                 boundary_frames=int(info["delta_frames"]),
                 episode_frames=int(info["frames"]),
+                next_episode_frames=int(info["frames"]),
             )
         else:
             try:
@@ -511,6 +562,7 @@ def run_dagger_iteration(
             except BaseException:
                 env.stop()
                 raise
+            rollout = replace(rollout, next_episode_frames=int(info["frames"]))
     else:
         next_features = rollout.next_features
     return DaggerIteration(

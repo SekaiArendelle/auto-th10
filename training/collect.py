@@ -33,7 +33,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=1,
         help="how many runs to record; more than one restarts after each ending",
     )
-    parser.add_argument("--max-steps", type=int, default=3600, help="decisions per episode")
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help="optional decisions per episode; by default record the complete run",
+    )
     parser.add_argument(
         "--out",
         type=pathlib.Path,
@@ -44,23 +49,40 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.episodes < 1:
+        parser.error("--episodes must be positive")
+    if args.max_steps is not None and args.max_steps < 1:
+        parser.error("--max-steps must be positive")
+    if args.max_steps is not None and args.episodes > 1:
+        parser.error(
+            "--max-steps requires a single episode; a capped run cannot be "
+            "restarted as an independent trajectory"
+        )
     output = args.out or DEFAULT_DIRECTORY / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
     output.parent.mkdir(parents=True, exist_ok=True)
     policy = POLICIES[args.policy]()
     settings = Settings.for_episodes(args.episodes)
     written = 0
 
-    with Th10Env(settings=settings) as env, output.open("w", encoding="utf-8") as stream:
+    with output.open("x", encoding="utf-8") as stream, Th10Env(settings=settings) as env:
 
         def record(step: Step) -> None:
             nonlocal written
-            stream.write(json.dumps(dataset.to_row(step), sort_keys=True) + "\n")
+            stream.write(
+                json.dumps(dataset.to_row(step), sort_keys=True, allow_nan=False) + "\n"
+            )
             written += 1
 
-        run_episodes(env, policy, args.episodes, max_steps=args.max_steps, on_step=record)
+        results = run_episodes(
+            env, policy, args.episodes, max_steps=args.max_steps, on_step=record
+        )
 
+    incomplete = [result.episode for result in results if result.ending != "game_over"]
     print(f"wrote {written} step(s) to {output}")
+    if incomplete:
+        print(f"incomplete episode(s): {incomplete} (collection step limit reached)")
     return 0
 
 

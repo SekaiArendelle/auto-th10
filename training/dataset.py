@@ -1,17 +1,17 @@
 """The versioned JSON shape used for recorded agent transitions.
 
 Keeping serialization outside the collector makes the dataset a contract rather
-than an incidental view of the command line tool. Version 1 records both sides
-of each transition and every field in the memory-backed observation; an
-incompatible observation change introduces a new version rather than silently
-changing these rows.
+than an incidental view of the command line tool. Version 2 records both sides
+of each transition, every field in the memory-backed observation, and the actual
+elapsed game frames (including a zero-frame terminal). Incompatible observation
+changes introduce a new version rather than silently changing these rows.
 """
 
 from auto_th10 import Snapshot
 
 from .loop import Step
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def snapshot_to_dict(snapshot: Snapshot) -> dict[str, object]:
@@ -62,4 +62,5 @@ def to_row(step: Step) -> dict[str, object]:
         "reward": step.reward,
         "next_observation": snapshot_to_dict(step.next_observation.snapshot),
         "terminated": step.terminated,
+        "frames": step.frames,
     }

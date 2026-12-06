@@ -208,6 +208,56 @@ themselves: how a bullet's own velocity maps onto the frames the walk counts in
 (`BULLET_LEAD`), and what a laser's fields mean, which `laser_box()` copies box
 for box from the reference.
 
+## Teacher data and offline fitting
+
+Record complete teacher episodes before a long learner run. The collector now
+writes schema-2 JSONL with both snapshots, the executed action and the actual
+elapsed game frames; it runs to the episode ending unless `--max-steps` is
+explicitly supplied. Outputs are created exclusively rather than overwriting
+an existing demonstration:
+
+```powershell
+pixi run python -m training.collect --policy evasive --episodes 3 --out runs/demonstrations/teacher.jsonl
+pixi run python -m training.pretrain --demonstrations runs/demonstrations/teacher.jsonl --epochs 20 --out runs/pretrained/teacher.pt
+```
+
+Offline fitting never opens the game. Each epoch visits every training example
+once, without replacement. Where episode boundaries permit, whole chronological
+episodes are held out; otherwise the report explicitly describes training-data
+fit, not validation. A saved DAgger aggregate is another source of real teacher
+labels:
+
+```powershell
+pixi run python -m training.pretrain --buffer-checkpoint runs/ppo/latest.pt --epochs 20 --out runs/pretrained/aggregate.pt
+```
+
+The output is an evaluation-only checkpoint. Start a fresh online experiment
+with `--initialize`, optionally seeding its aggregate with the original complete
+demonstrations. This restores weights and schemas, but intentionally starts a new
+optimizer, curriculum, reward configuration and random seed:
+
+```powershell
+pixi run python -m training.train --initialize runs/pretrained/teacher.pt --demonstrations runs/demonstrations/teacher.jsonl --checkpoint-dir runs/teacher-first
+```
+
+The 2024 `thdataset/.../label` JSON files are a different kind of evidence: they
+contain scene geometry and player waypoints, without executed keys, game-frame
+counts, score, power, lives or bullet velocities. Audit and preserve them with:
+
+```powershell
+pixi run python -m training.legacy --source thdataset-fsl-easy-lingmeng-2024-7-24 --out runs/legacy/trajectory.jsonl
+pixi run python -m training.coverage --legacy thdataset-fsl-easy-lingmeng-2024-7-24 --demonstrations runs/demonstrations/teacher.jsonl --out runs/legacy/coverage.json
+```
+
+The importer sorts numeric IDs, preserves unknown data, flags gaps and heuristic
+teleports, and removes a repeated frozen suffix while reporting what was removed.
+File modification times are wall-clock estimates, never exact game clocks. The
+coverage report compares only common geometry and entity counts; it identifies
+missing scene coverage, not policy quality or safety. These legacy records do not
+enter gradient updates or the curriculum gate: missing speeds, actions and bomb
+labels are not silently fabricated. Schema-1 collector rows also lack frame
+history and are rejected by the lossless demonstration loader.
+
 ## Running the agent
 
 These entry points require a [verified TH10 executable](../README.md#manual-testing)
@@ -223,7 +273,7 @@ pixi run python -m training.evaluate_model --checkpoint runs/policy/latest.pt
 Use a short smoke run before a longer training session, with an unused checkpoint directory:
 
 ```powershell
-pixi run python -m training.train --dagger-iterations 2 --ppo-iterations 2 --horizon 256 --updates 4 --batch-size 128 --ppo-epochs 2 --ppo-batch-size 128 --checkpoint-dir runs/smoke
+pixi run python -m training.train --dagger-iterations 2 --ppo-iterations 0 --horizon 256 --updates 4 --imitation-epochs 1 --batch-size 128 --checkpoint-dir runs/smoke
 pixi run python -m training.evaluate_model --checkpoint runs/smoke/latest.pt --max-steps 2000
 ```
 
@@ -241,12 +291,39 @@ timestamped run under a different root, then pass that same root to
 `pixi run tensorboard --logdir PATH`. The console summary remains available for
 quick checks.
 
-`--dagger-iterations` defaults to 100. After those finite supervised iterations,
-`--ppo-iterations` defaults to `inf`: reinforcement learning then ends only when
-the game refuses to play (`NotInStage`) or at Ctrl+C. Pass
+`--dagger-iterations` is now a budget, defaulting to 500. The default gated
+curriculum keeps the teacher in full control for at least one complete teacher
+episode and 60,000 teacher-executed samples. After that, recent **pre-update**
+learner decisions must pass independent preferred-movement, nontrivial-safety and
+positive-bomb-recall gates before control decays. Every decay clears the evidence
+window, and PPO requires a fresh passing gate at the minimum teacher probability.
+All-positive and all-negative denominators are reported explicitly; absent bomb
+examples cannot pass. These conservative defaults are starting criteria, not a
+claim of tuned performance. See `CurriculumSpec` in `rl/curriculum.py`.
+
+A full aggregate pass (`--imitation-epochs 1`) is performed while paused after the
+random updates. If the budget expires before readiness, the checkpoint stays in
+DAgger and PPO does not start. Resume with a larger total budget. A JSON object of
+explicit `CurriculumSpec` overrides can be supplied with `--curriculum-config` for
+a new experiment. The legacy schedule remains available as `--curriculum fixed`;
+`--beta`, `--beta-decay` and `--beta-min` apply to that schedule, while gated
+thresholds and beta settings belong to the saved curriculum specification.
+
+Once the gate passes, `--ppo-iterations` defaults to `inf`. Pass
 `--ppo-iterations 0` for a DAgger-only run. Each completed iteration publishes
-`runs/policy/latest.pt` after verifying the resume boundary. An interrupt names
-both the phase and iteration where it stopped.
+`runs/policy/latest.pt` after verifying the resume boundary. Finite training runs
+leave a live stage paused by default (`--no-pause-on-exit` opts out). An interrupt
+names both the phase and iteration where it stopped.
+
+New experiments default to `--reward-mode score`: the signed game-score difference
+divided by `--score-scale` (default 1,000,000), without per-transition clipping,
+survival bonuses or death/bomb penalties. `--reward-mode shaped` retains the old
+reward for controlled comparison. Evaluation restores these settings from training
+metadata, with optional CLI overrides; old checkpoints retain their legacy reward.
+The new per-frame discount is `--gamma 0.99999`, a roughly 19-minute half-life at
+60 FPS rather than the former 11.5 seconds. Native score does not by itself prove
+stable clearing; report raw score and progression separately, and verify clear
+settlement capture before claiming end-to-end clear-score optimization.
 
 `NotInStage` and other operational failures keep their traceback so the exact
 pause, resume, reset or restart call remains visible. Held input is released on
@@ -301,11 +378,10 @@ that menu only from `Return to Game`.
   advantage normalization and shuffled PPO epochs. Movement and bomb have
   separate clipped ratios and entropy weights, and every PPO minibatch retains
   a small DAgger anchor to limit policy forgetting.
-- `training/rl/rewards.py` - survival progress, deliberately small clipped score
-  progress, and explicit penalties for a lost life and game over. A valid bomb
-  is free; requesting one without enough power or during cooldown is heavily
-  penalized. The policy masks that unavailable action during its own rollouts.
-  visible in the step metadata so a run shows what the policy is optimizing.
+- `training/rl/rewards.py` - selectable native signed score differences or the
+  legacy shaped reward for comparison. Score mode only scales the original
+  difference; every other reward term is zero. The policy continues to mask
+  unavailable bombs during its own rollouts.
 - `training/rl/gym_env.py` - the Gymnasium adapter. Its observation is the
   bounded feature vector, its `MultiDiscrete([17, 2])` action is movement plus
   bomb, and it releases held input whenever an episode terminates or is
@@ -314,9 +390,8 @@ that menu only from `Return to Game`.
   action, feature and reward protocols included - needs them.
 - `training/shooting.py` - the fixed combat/dialogue shooting rule shared by the
   scripted baseline and the Gymnasium adapter.
-- `training/train.py` - the two-phase DAgger/PPO entry point. It first decays the
-  probability of executing teacher actions, then removes the teacher from the
-  action path and optimizes on-policy reward. It atomically writes model,
+- `training/train.py` - teacher-first DAgger with a resumable readiness gate,
+  followed by PPO only after measured learner readiness. It atomically writes model,
   optimizer and schema metadata to `runs/policy/latest.pt` after every
   iteration, and
   writes losses, rollout behavior, completed-episode results and run
@@ -407,6 +482,15 @@ branch from one without colliding with the original run's immutable files, give
 ```powershell
 pixi run python -m training.train --resume runs/policy/iteration-00000125-dagger-00000100-ppo-00000025.pt --checkpoint-dir runs/policy-retry
 ```
+
+Resume restores the saved reward, curriculum, aggregate, optimizer and RNG state;
+new checkpoints also fingerprint source files and record the Git revision. Input
+weight and demonstration files receive SHA-256 hashes, and resume preserves those
+origins and appends its source/checkpoint history rather than replacing them. Legacy
+training-state version 3 resumes with its original fixed schedule, shaped reward
+and zero full-buffer epochs. Use `--initialize` with a new directory to opt old
+weights into the new experiment defaults. The model/checkpoint format itself is
+unchanged, so existing evaluation weights remain loadable.
 
 The saved training hyperparameters are restored, while
 `--dagger-iterations`/`--ppo-iterations` remain total phase limits. Resuming requires

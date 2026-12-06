@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import math
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -10,7 +11,7 @@ import numpy as np
 from auto_th10 import Action, NotInStage
 from fakes import FakeSession, make_bullet, make_environment, make_snapshot
 from training import evaluate_model
-from training.rl import ActionSample, EvasiveTeacher, MemoryGymEnv, ModelAction
+from training.rl import ActionSample, EvasiveTeacher, MemoryGymEnv, ModelAction, RewardSpec
 from training.rl import gym_env as gym_env_module
 
 
@@ -34,12 +35,157 @@ class EvaluateModelTests(unittest.TestCase):
         with mock.patch.object(gym_env_module, "Th10Env", return_value=core):
             return MemoryGymEnv()
 
+    def reward_spec_from_main(
+        self,
+        training_state: dict[str, object] | None,
+        *options: str,
+    ) -> RewardSpec:
+        checkpoint = SimpleNamespace(
+            feature_spec=object(), model=object(), training_state=training_state
+        )
+        env = mock.Mock()
+        with (
+            mock.patch.object(
+                evaluate_model, "load_checkpoint", return_value=checkpoint
+            ),
+            mock.patch.object(
+                evaluate_model, "MemoryGymEnv", return_value=env
+            ) as make_env,
+            mock.patch.object(evaluate_model, "evaluate_episode"),
+            mock.patch.object(evaluate_model, "report"),
+        ):
+            self.assertEqual(evaluate_model.main(list(options)), 0)
+
+        env.close.assert_called_once_with()
+        make_env.assert_called_once_with(
+            feature_spec=checkpoint.feature_spec,
+            reward_spec=make_env.call_args.kwargs["reward_spec"],
+            max_steps=None,
+        )
+        return make_env.call_args.kwargs["reward_spec"]
+
     def test_defaults_use_the_training_checkpoint(self) -> None:
         args = evaluate_model.build_parser().parse_args([])
 
         self.assertEqual(args.checkpoint, evaluate_model.DEFAULT_CHECKPOINT)
         self.assertEqual(args.episodes, 1)
         self.assertIsNone(args.max_steps)
+        self.assertIsNone(args.reward_mode)
+        self.assertIsNone(args.score_scale)
+
+    def test_reward_configuration_is_restored_from_the_checkpoint(self) -> None:
+        for mode in ("score", "shaped"):
+            with self.subTest(mode=mode):
+                spec = self.reward_spec_from_main(
+                    {"config": {"reward_mode": mode, "score_scale": 2_000_000.0}}
+                )
+
+                self.assertEqual(spec, RewardSpec(mode=mode, score_scale=2_000_000.0))
+
+    def test_old_checkpoints_fall_back_to_the_existing_shaped_reward(self) -> None:
+        for state in (None, {}, {"config": {}}, {"config": {"gamma": 0.99}}):
+            with self.subTest(state=state):
+                self.assertEqual(self.reward_spec_from_main(state), RewardSpec())
+
+    def test_missing_reward_fields_fall_back_individually(self) -> None:
+        for config, expected in (
+            ({"reward_mode": "score"}, RewardSpec(mode="score")),
+            ({"score_scale": 20_000.0}, RewardSpec(score_scale=20_000.0)),
+        ):
+            with self.subTest(config=config):
+                spec = self.reward_spec_from_main({"config": config})
+
+                self.assertEqual(spec, expected)
+
+    def test_cli_overrides_each_reward_field_independently(self) -> None:
+        state = {"config": {"reward_mode": "score", "score_scale": 2_000_000.0}}
+        for options, expected in (
+            (
+                ("--reward-mode", "shaped"),
+                RewardSpec(mode="shaped", score_scale=2_000_000.0),
+            ),
+            (
+                ("--score-scale", "10000"),
+                RewardSpec(mode="score", score_scale=10_000.0),
+            ),
+            (
+                ("--reward-mode", "shaped", "--score-scale", "10000"),
+                RewardSpec(mode="shaped", score_scale=10_000.0),
+            ),
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(self.reward_spec_from_main(state, *options), expected)
+
+    def test_cli_can_override_a_checkpoint_without_training_state(self) -> None:
+        spec = self.reward_spec_from_main(
+            None, "--reward-mode", "score", "--score-scale", "500000"
+        )
+
+        self.assertEqual(spec, RewardSpec(mode="score", score_scale=500_000.0))
+
+    def test_cli_rejects_invalid_reward_mode_and_scale_before_loading(self) -> None:
+        for option in (
+            "--reward-mode=other",
+            "--reward-mode=SCORE",
+            "--score-scale=0",
+            "--score-scale=-1",
+            "--score-scale=nan",
+            "--score-scale=inf",
+            "--score-scale=-inf",
+            "--score-scale=true",
+        ):
+            with (
+                self.subTest(option=option),
+                mock.patch.object(evaluate_model, "load_checkpoint") as load,
+                mock.patch.object(evaluate_model, "MemoryGymEnv") as make_env,
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as refused,
+            ):
+                evaluate_model.main([option])
+
+            self.assertEqual(refused.exception.code, 2)
+            load.assert_not_called()
+            make_env.assert_not_called()
+
+    def test_invalid_saved_rewards_are_refused_before_constructing_the_env(
+        self,
+    ) -> None:
+        for config in (
+            [],
+            None,
+            {"reward_mode": "other"},
+            {"reward_mode": True},
+            {"reward_mode": None},
+            {"score_scale": 0.0},
+            {"score_scale": -1.0},
+            {"score_scale": math.nan},
+            {"score_scale": math.inf},
+            {"score_scale": True},
+            {"score_scale": "1000000"},
+            {"score_scale": None},
+        ):
+            checkpoint = SimpleNamespace(training_state={"config": config})
+            stderr = io.StringIO()
+            with (
+                self.subTest(config=config),
+                mock.patch.object(
+                    evaluate_model, "load_checkpoint", return_value=checkpoint
+                ),
+                mock.patch.object(evaluate_model, "MemoryGymEnv") as make_env,
+                contextlib.redirect_stderr(stderr),
+            ):
+                self.assertEqual(evaluate_model.main([]), 1)
+
+            self.assertIn("config", stderr.getvalue())
+            make_env.assert_not_called()
+
+    def test_explicit_overrides_replace_invalid_saved_reward_fields(self) -> None:
+        spec = self.reward_spec_from_main(
+            {"config": {"reward_mode": "other", "score_scale": 0.0}},
+            "--reward-mode", "score", "--score-scale", "1000000",
+        )
+
+        self.assertEqual(spec, RewardSpec(mode="score"))
 
     def test_multiple_episodes_cannot_split_one_live_run_at_a_step_limit(
         self,
@@ -52,7 +198,9 @@ class EvaluateModelTests(unittest.TestCase):
 
     def test_a_runtime_refusal_keeps_its_traceback_and_closes_the_env(self) -> None:
         env = mock.Mock()
-        checkpoint = SimpleNamespace(feature_spec=object(), model=object())
+        checkpoint = SimpleNamespace(
+            feature_spec=object(), model=object(), training_state=None
+        )
 
         with (
             mock.patch.object(

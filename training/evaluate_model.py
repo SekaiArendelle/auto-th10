@@ -1,8 +1,10 @@
 """Evaluate a checkpointed memory model against a game already in a stage."""
 
 import argparse
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
+import math
 import pathlib
 import statistics
 import sys
@@ -14,6 +16,7 @@ from .rl import (
     EvasiveTeacher,
     Learner,
     MemoryGymEnv,
+    RewardSpec,
     Teacher,
     load_checkpoint,
 )
@@ -75,6 +78,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="decisions per episode; unlimited when omitted",
     )
+    parser.add_argument(
+        "--reward-mode",
+        choices=("score", "shaped"),
+        default=None,
+        help="override the checkpoint reward mode; old checkpoints use shaped",
+    )
+    parser.add_argument(
+        "--score-scale",
+        type=_positive_float,
+        default=None,
+        help="override the checkpoint score divisor; old checkpoints use 1000000",
+    )
     parser.add_argument("--json", action="store_true", help="print JSON lines")
     return parser
 
@@ -86,12 +101,18 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--max-steps cannot be combined with --episodes greater than 1")
     try:
         checkpoint = load_checkpoint(args.checkpoint)
+        reward_spec = _reward_spec(
+            checkpoint.training_state,
+            mode=args.reward_mode,
+            score_scale=args.score_scale,
+        )
     except (CheckpointError, OSError) as error:
         print(f"model was not loaded: {error}", file=sys.stderr)
         return 1
 
     env = MemoryGymEnv(
         feature_spec=checkpoint.feature_spec,
+        reward_spec=reward_spec,
         max_steps=args.max_steps,
     )
     results: list[ModelEpisodeResult] = []
@@ -262,6 +283,33 @@ def summarize(results: list[ModelEpisodeResult]) -> dict[str, int | float | None
     }
 
 
+def _reward_spec(
+    training_state: Mapping[str, object] | None,
+    *,
+    mode: str | None,
+    score_scale: float | None,
+) -> RewardSpec:
+    """Restore reward semantics before the evaluation opens a game session."""
+    config: Mapping[str, object] = {}
+    if training_state is not None:
+        saved_config = training_state.get("config", {})
+        if not isinstance(saved_config, Mapping):
+            raise CheckpointError("training config must be a mapping")
+        config = saved_config
+    defaults = RewardSpec()
+    try:
+        return RewardSpec(
+            mode=config.get("reward_mode", defaults.mode) if mode is None else mode,
+            score_scale=(
+                config.get("score_scale", defaults.score_scale)
+                if score_scale is None
+                else score_scale
+            ),
+        )
+    except (TypeError, ValueError) as error:
+        raise CheckpointError(f"invalid reward configuration: {error}") from error
+
+
 def _ratio_text(value: object) -> str:
     return "n/a" if value is None else f"{float(value):.1%}"
 
@@ -270,6 +318,13 @@ def _positive_int(value: str) -> int:
     parsed = int(value)
     if parsed < 1:
         raise argparse.ArgumentTypeError("must be positive")
+    return parsed
+
+
+def _positive_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        raise argparse.ArgumentTypeError("must be positive and finite")
     return parsed
 
 

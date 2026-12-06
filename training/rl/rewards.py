@@ -1,4 +1,4 @@
-"""Reward shaping over consecutive memory snapshots."""
+"""Native score rewards and shaping over consecutive memory snapshots."""
 
 import math
 import operator
@@ -12,7 +12,7 @@ from ..policy import BOMB_POWER_COST
 
 @dataclass(frozen=True, slots=True)
 class RewardSpec:
-    """The scales and penalties that define the first PPO reward."""
+    """Choose native score progress or the existing shaped PPO reward."""
 
     survival_per_frame: float = 0.001
     score_scale: float = 1_000_000.0
@@ -20,8 +20,13 @@ class RewardSpec:
     life_lost_penalty: float = 2.0
     invalid_bomb_penalty: float = 2.0
     game_over_penalty: float = 3.0
+    mode: str = "shaped"
 
     def __post_init__(self) -> None:
+        if not isinstance(self.mode, str):
+            raise TypeError("mode must be a string")
+        if self.mode not in ("score", "shaped"):
+            raise ValueError("mode must be 'score' or 'shaped'")
         for name in (
             "survival_per_frame",
             "score_scale",
@@ -73,6 +78,15 @@ def memory_reward(
         bomb_allowed = previous.power >= BOMB_POWER_COST
     elif not isinstance(bomb_allowed, bool):
         raise TypeError("bomb_allowed must be a boolean or None")
+
+    if spec.mode == "score":
+        return RewardBreakdown(
+            survival=0.0,
+            score=(current.score - previous.score) / spec.score_scale,
+            life=0.0,
+            invalid_bomb=0.0,
+            game_over=0.0,
+        )
 
     score_gain = max(0, current.score - previous.score)
     score = min(score_gain / spec.score_scale, spec.score_clip)

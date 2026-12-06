@@ -2,7 +2,9 @@
 
 import argparse
 from collections.abc import Iterable, Mapping
+from dataclasses import asdict
 from datetime import datetime
+import hashlib
 import itertools
 import json
 import math
@@ -11,11 +13,13 @@ import pathlib
 import random
 import shutil
 import statistics
+import subprocess
 import sys
 
 import torch
 from torch.utils.tensorboard import SummaryWriter
 
+from .demonstrations import load_demonstrations
 from .rl import (
     ActionSpec,
     ActorCritic,
@@ -34,6 +38,8 @@ from .rl import (
     run_ppo_iteration,
     save_checkpoint,
 )
+from .rl.curriculum import CurriculumSpec, TeacherCurriculum
+from .rl.rewards import RewardSpec
 
 DEFAULT_CHECKPOINT_DIR = pathlib.Path("runs/policy")
 DEFAULT_CHECKPOINT = DEFAULT_CHECKPOINT_DIR / "latest.pt"
@@ -51,7 +57,10 @@ def build_parser() -> argparse.ArgumentParser:
             "this command."
         ),
     )
-    parser.add_argument("--dagger-iterations", type=_positive_int, default=100)
+    parser.add_argument(
+        "--dagger-iterations", type=_positive_int, default=500,
+        help="maximum imitation iterations; PPO also requires the curriculum gate",
+    )
     parser.add_argument(
         "--ppo-iterations",
         type=_nonnegative_iteration_limit,
@@ -60,6 +69,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--horizon", type=_positive_int, default=1024)
     parser.add_argument("--updates", type=_nonnegative_int, default=16)
+    parser.add_argument(
+        "--imitation-epochs", type=_nonnegative_int, default=1,
+        help="complete shuffled passes over the aggregate while paused",
+    )
+    parser.add_argument(
+        "--curriculum", choices=("gated", "fixed"), default="gated",
+        help="gated teacher handover, or the explicit legacy fixed schedule",
+    )
+    parser.add_argument(
+        "--curriculum-config", type=pathlib.Path, default=None, metavar="JSON",
+        help="explicit CurriculumSpec overrides; saved in resumable checkpoints",
+    )
+    parser.set_defaults(curriculum_spec=asdict(CurriculumSpec()))
     parser.add_argument("--batch-size", type=_positive_int, default=256)
     parser.add_argument("--buffer-capacity", type=_positive_int, default=100_000)
     parser.add_argument("--learning-rate", type=_positive_float, default=3e-4)
@@ -93,7 +115,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--ppo-epochs", type=_positive_int, default=10)
     parser.add_argument("--ppo-batch-size", type=_positive_int, default=256)
-    parser.add_argument("--gamma", type=_probability, default=0.999)
+    parser.add_argument("--gamma", type=_probability, default=0.99999)
+    parser.add_argument(
+        "--reward-mode", choices=("score", "shaped"), default="score",
+        help="native score differences, or the legacy shaped reward for comparison",
+    )
+    parser.add_argument("--score-scale", type=_positive_float, default=1_000_000.0)
     parser.add_argument("--gae-lambda", type=_probability, default=0.95)
     parser.add_argument("--clip-ratio", type=_positive_float, default=0.2)
     parser.add_argument("--value-clip", type=_positive_float, default=0.2)
@@ -136,6 +163,18 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--initialize", type=pathlib.Path, default=None, metavar="CHECKPOINT",
+        help="start a new experiment from weights, without restoring old training state",
+    )
+    parser.add_argument(
+        "--demonstrations", type=pathlib.Path, default=None, metavar="JSONL",
+        help="seed the aggregate with lossless schema-2 teacher transitions",
+    )
+    parser.add_argument(
+        "--pause-on-exit", action=argparse.BooleanOptionalAction, default=True,
+        help="leave a live stage paused when a finite training run finishes",
+    )
+    parser.add_argument(
         "--tensorboard-dir",
         type=pathlib.Path,
         default=DEFAULT_TENSORBOARD_ROOT,
@@ -156,13 +195,25 @@ def main(argv: list[str] | None = None) -> int:
         if argument.startswith("--")
     }
     latest_checkpoint = args.checkpoint_dir / "latest.pt"
+    initial_checkpoint = None
     try:
+        if args.resume is not None and (
+            args.initialize is not None or args.demonstrations is not None
+        ):
+            raise ValueError("--resume cannot be combined with --initialize or --demonstrations")
+        if args.curriculum_config is not None:
+            if args.resume is not None:
+                raise ValueError("--resume restores its curriculum; use --initialize for a new one")
+            with args.curriculum_config.open(encoding="utf-8") as stream:
+                args.curriculum_spec = asdict(CurriculumSpec(**json.load(stream)))
         resume_checkpoint = _resume_checkpoint_path(
             args.checkpoint_dir, args.resume
         )
         if resume_checkpoint is None:
             _require_empty_checkpoint_dir(args.checkpoint_dir)
             checkpoint = None
+            if args.initialize is not None:
+                initial_checkpoint = load_checkpoint(args.initialize)
         else:
             same_directory = (
                 resume_checkpoint.parent.resolve()
@@ -197,17 +248,36 @@ def main(argv: list[str] | None = None) -> int:
         random.seed(args.seed)
         torch.manual_seed(args.seed)
         rng = random.Random(args.seed)
-        feature_spec = FeatureSpec()
-        action_spec = ActionSpec()
-        model_spec = ModelSpec(
-            feature_spec.size,
-            architecture="entity_attention",
-            global_size=feature_spec.global_size,
-            entity_layout=feature_spec.entity_layout,
-        )
-        model = ActorCritic(model_spec, action_spec=action_spec)
+        if initial_checkpoint is None:
+            feature_spec = FeatureSpec()
+            action_spec = ActionSpec()
+            model_spec = ModelSpec(
+                feature_spec.size,
+                architecture="entity_attention",
+                global_size=feature_spec.global_size,
+                entity_layout=feature_spec.entity_layout,
+            )
+            model = ActorCritic(model_spec, action_spec=action_spec)
+        else:
+            feature_spec = initial_checkpoint.feature_spec
+            action_spec = initial_checkpoint.action_spec
+            model_spec = initial_checkpoint.model_spec
+            model = initial_checkpoint.model
+            model.train()
         optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate)
-        buffer = DaggerBuffer(args.buffer_capacity)
+        try:
+            buffer = (
+                DaggerBuffer(args.buffer_capacity)
+                if args.demonstrations is None
+                else load_demonstrations(
+                    args.demonstrations,
+                    feature_spec=feature_spec,
+                    capacity=args.buffer_capacity,
+                )
+            )
+        except (OSError, ValueError, TypeError) as error:
+            print(f"demonstrations were not loaded: {error}", file=sys.stderr)
+            return 1
         beta = args.beta
         iteration = 0
         dagger_completed = 0
@@ -244,6 +314,12 @@ def main(argv: list[str] | None = None) -> int:
         ppo_completed = state["ppo_completed"]
         phase = state["phase"]
 
+    try:
+        curriculum = _curriculum_for_run(args, checkpoint, beta=beta)
+    except (CheckpointError, ValueError, TypeError) as error:
+        print(f"training was not resumed: {error}", file=sys.stderr)
+        return 1
+    provenance = _source_provenance(args, checkpoint=checkpoint)
     teacher = EvasiveTeacher(feature_spec=feature_spec)
     episode = 0
     episode_reward = 0.0
@@ -255,12 +331,18 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         _write_hyperparameters(writer, args)
+        writer.add_text("run/source", json.dumps(provenance, sort_keys=True), 0)
         print(f"TensorBoard logs: {run_dir}")
         print(f"Input backend: {INPUT_BACKEND}")
+        print(f"Reward: {args.reward_mode}; curriculum: {args.curriculum}")
         # Built inside the cleanup scope: attaching to the game can itself be
         # interrupted or fail before the first iteration.
-        env = MemoryGymEnv(feature_spec=feature_spec)
+        env = MemoryGymEnv(
+            feature_spec=feature_spec,
+            reward_spec=RewardSpec(mode=args.reward_mode, score_scale=args.score_scale),
+        )
         features, _ = env.reset(seed=args.seed)
+        live_episode = True
         teacher.reset()
         pending_checkpoint = args.checkpoint_dir / ".latest.pt.pending"
         dagger_remaining = (
@@ -270,28 +352,41 @@ def main(argv: list[str] | None = None) -> int:
             iteration += 1
             checkpoint_staged = False
             staged_snapshot: pathlib.Path | None = None
+            staged_terminated: bool | None = None
+            previous_curriculum = (
+                None if curriculum is None else curriculum.state_dict()
+            )
+            phase_ready = False
 
             def finish_updates(
                 rollout: DaggerRollout,
                 updates: tuple[ImitationMetrics, ...],
             ) -> None:
-                nonlocal checkpoint_staged, staged_snapshot
-                del rollout
-                next_beta = max(args.beta_min, beta * args.beta_decay)
+                nonlocal checkpoint_staged, staged_snapshot, staged_terminated
+                nonlocal curriculum, phase_ready
                 next_dagger_completed = dagger_completed + 1
+                if previous_curriculum is not None:
+                    curriculum = TeacherCurriculum.from_state_dict(previous_curriculum)
+                    curriculum.consume(rollout)
+                    next_beta = curriculum.beta
+                    phase_ready = curriculum.ready_for_ppo
+                else:
+                    next_beta = max(args.beta_min, beta * args.beta_decay)
+                    phase_ready = next_dagger_completed >= args.dagger_iterations
+                previous_snapshot = staged_snapshot
                 staged_snapshot = _snapshot_path(
                     args,
                     iteration=iteration,
                     dagger_completed=next_dagger_completed,
                     ppo_completed=ppo_completed,
-                    phase_transition=(
-                        next_dagger_completed >= args.dagger_iterations
-                    ),
+                    phase_transition=phase_ready,
                     training_complete=(
                         next_dagger_completed >= args.dagger_iterations
-                        and args.ppo_iterations == 0
+                        or (phase_ready and args.ppo_iterations == 0)
                     ),
                 )
+                if previous_snapshot is not None and previous_snapshot != staged_snapshot:
+                    _snapshot_pending_path(previous_snapshot).unlink(missing_ok=True)
                 save_checkpoint(
                     pending_checkpoint,
                     iteration=iteration,
@@ -303,11 +398,7 @@ def main(argv: list[str] | None = None) -> int:
                     optimizer=optimizer,
                     training_state=_training_state(
                         args,
-                        phase=(
-                            "ppo"
-                            if next_dagger_completed >= args.dagger_iterations
-                            else "dagger"
-                        ),
+                        phase="ppo" if phase_ready else "dagger",
                         iteration=iteration,
                         dagger_completed=next_dagger_completed,
                         ppo_completed=ppo_completed,
@@ -315,13 +406,18 @@ def main(argv: list[str] | None = None) -> int:
                         buffer=buffer,
                         feature_size=feature_spec.size,
                         rng=rng,
+                        curriculum=curriculum,
+                        provenance=provenance,
                     ),
                 )
                 _stage_checkpoint_snapshot(
                     pending_checkpoint, staged_snapshot
                 )
                 checkpoint_staged = True
+                staged_terminated = rollout.terminated
                 _report_iteration(iteration, beta, len(buffer), updates)
+                if curriculum is not None:
+                    _log_curriculum(writer, curriculum, iteration=iteration)
                 _log_update_metrics(
                     writer,
                     iteration=iteration,
@@ -342,13 +438,22 @@ def main(argv: list[str] | None = None) -> int:
                 beta=beta,
                 batch_size=args.batch_size,
                 update_steps=args.updates,
+                imitation_epochs=args.imitation_epochs,
                 bomb_fraction=args.bomb_fraction,
                 bomb_positive_weight=args.bomb_positive_weight,
                 safe_movement_coefficient=args.safe_movement_coefficient,
                 rng=rng,
                 after_updates=finish_updates,
             )
+            if previous_curriculum is not None:
+                curriculum = TeacherCurriculum.from_state_dict(previous_curriculum)
+                curriculum.consume(result.rollout)
             if checkpoint_staged:
+                if staged_terminated != result.rollout.terminated:
+                    # A death found during resume has frozen the stage again.
+                    # Rebuild the staged metadata from the same pre-iteration
+                    # curriculum so this terminal episode is counted once.
+                    finish_updates(result.rollout, result.updates)
                 _publish_checkpoint(
                     pending_checkpoint,
                     latest_checkpoint,
@@ -356,6 +461,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             dagger_completed += 1
             rollout = result.rollout
+            live_episode = not rollout.terminated and not rollout.truncated
             _log_dagger_rollout_metrics(writer, rollout, iteration=iteration)
             episode_reward, episode_frames, episode_bombs = _accumulate_episode(
                 rollout,
@@ -376,14 +482,33 @@ def main(argv: list[str] | None = None) -> int:
                 episode_reward = 0.0
                 episode_frames = 0
                 episode_bombs = 0
-            beta = max(args.beta_min, beta * args.beta_decay)
+            beta = (
+                curriculum.beta if curriculum is not None
+                else max(args.beta_min, beta * args.beta_decay)
+            )
+            phase_ready = (
+                curriculum.ready_for_ppo if curriculum is not None
+                else dagger_completed >= args.dagger_iterations
+            )
+            more_ppo = args.ppo_iterations is None or ppo_completed < args.ppo_iterations
+            more_dagger = dagger_completed < args.dagger_iterations and not phase_ready
             if rollout.terminated or rollout.truncated:
-                teacher.reset()
-                features, _ = env.reset()
+                if more_dagger or (phase_ready and more_ppo):
+                    teacher.reset()
+                    features, _ = env.reset()
+                    live_episode = True
             else:
                 features = result.next_features
-        phase = "ppo"
-        for _ in _remaining_iteration_range(ppo_completed, args.ppo_iterations):
+            if phase_ready:
+                phase = "ppo"
+                break
+        if phase != "ppo":
+            print(
+                "DAgger budget finished without passing the curriculum; "
+                "PPO was not started. Increase --dagger-iterations when resuming."
+            )
+        ppo_limit = args.ppo_iterations if phase == "ppo" else ppo_completed
+        for _ in _remaining_iteration_range(ppo_completed, ppo_limit):
             iteration += 1
             staged_snapshot: pathlib.Path | None = None
             imitation_batch = (
@@ -438,6 +563,8 @@ def main(argv: list[str] | None = None) -> int:
                         buffer=buffer,
                         feature_size=feature_spec.size,
                         rng=rng,
+                        curriculum=curriculum,
+                        provenance=provenance,
                     ),
                 )
                 _stage_checkpoint_snapshot(
@@ -483,6 +610,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             ppo_completed += 1
             rollout = result.rollout
+            live_episode = not rollout.terminated
             _log_ppo_rollout_metrics(writer, rollout, iteration=iteration)
             episode_reward, episode_frames, episode_bombs = _accumulate_ppo_episode(
                 rollout,
@@ -503,9 +631,13 @@ def main(argv: list[str] | None = None) -> int:
                 episode_reward = 0.0
                 episode_frames = 0
                 episode_bombs = 0
-                features, _ = env.reset()
+                if args.ppo_iterations is None or ppo_completed < args.ppo_iterations:
+                    features, _ = env.reset()
+                    live_episode = True
             else:
                 features = result.next_features
+        if args.pause_on_exit and live_episode:
+            env.pause()
     except KeyboardInterrupt:
         print(
             f"training interrupted during {phase} at iteration {iteration}",
@@ -519,6 +651,26 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             writer.close()
     return 0
+
+
+def _log_curriculum(
+    writer: SummaryWriter, curriculum: TeacherCurriculum, *, iteration: int
+) -> None:
+    for name, value in curriculum.validation.items():
+        if value is not None:
+            writer.add_scalar(f"curriculum/{name}", value, iteration)
+    writer.add_scalar("curriculum/warmup_samples", curriculum.warmup_teacher_samples, iteration)
+    writer.add_scalar("curriculum/warmup_episodes", curriculum.warmup_episodes, iteration)
+    writer.add_scalar("curriculum/next_beta", curriculum.beta, iteration)
+    writer.add_scalar("curriculum/ready_for_ppo", int(curriculum.ready_for_ppo), iteration)
+    validation = curriculum.validation
+    print(
+        f"  teacher warmup {curriculum.warmup_teacher_samples}/{curriculum.spec.warmup_samples} "
+        f"samples, {curriculum.warmup_episodes}/{curriculum.spec.warmup_episodes} episodes; "
+        f"preferred={validation['preferred_accuracy']}, "
+        f"danger-safe={validation['safe_accuracy']}, bomb-recall={validation['bomb_recall']}; "
+        f"next beta={curriculum.beta:.3f}, PPO ready={curriculum.ready_for_ppo}"
+    )
 
 
 def _report_iteration(
@@ -580,6 +732,11 @@ def _log_update_metrics(
         ),
         iteration,
     )
+    for name in ("bomb_precision", "bomb_recall", "nontrivial_safe_movement_accuracy"):
+        values = [getattr(update, name, None) for update in updates]
+        defined = [value for value in values if value is not None]
+        if defined:
+            writer.add_scalar(f"train_minibatch/{name}", statistics.fmean(defined), iteration)
     writer.add_scalar(
         "train_minibatch/bomb_accuracy",
         statistics.fmean(
@@ -770,6 +927,89 @@ def _accumulate_ppo_episode(
     )
 
 
+def _curriculum_for_run(
+    args: argparse.Namespace, checkpoint: object | None, *, beta: float
+) -> TeacherCurriculum | None:
+    if args.curriculum == "fixed":
+        if checkpoint is not None and getattr(checkpoint, "training_state", {}).get("curriculum") is not None:
+            raise CheckpointError("fixed schedule cannot restore a gated curriculum")
+        return None
+    spec = CurriculumSpec(**args.curriculum_spec)
+    if checkpoint is None:
+        if args.beta != 1.0:
+            raise ValueError("the gated curriculum starts with a pure teacher (--beta 1)")
+        return TeacherCurriculum(spec)
+    saved = getattr(checkpoint, "training_state", {}).get("curriculum")
+    curriculum = TeacherCurriculum.from_state_dict(saved)
+    if curriculum.spec != spec or curriculum.beta != beta:
+        raise CheckpointError("curriculum state disagrees with the saved config or beta")
+    if getattr(checkpoint, "training_state")["phase"] == "ppo" and not curriculum.ready_for_ppo:
+        raise CheckpointError("PPO checkpoint has not passed its curriculum gate")
+    return curriculum
+
+
+def _artifact_sha256(path: pathlib.Path | None) -> str | None:
+    if path is None:
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _source_provenance(
+    args: argparse.Namespace, *, checkpoint: object | None = None
+) -> dict[str, object]:
+    """Fingerprint sources and preserve the input lineage across resumed sessions."""
+    root = pathlib.Path(__file__).resolve().parent.parent
+    digest = hashlib.sha256()
+    for directory in ("training", "python/auto_th10", "src", "include"):
+        for path in sorted((root / directory).rglob("*")):
+            if path.is_file() and path.suffix in (".py", ".c", ".h"):
+                digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+                digest.update(b"\0")
+                digest.update(path.read_bytes())
+                digest.update(b"\0")
+    try:
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True,
+            text=True, check=False,
+        )
+        commit = revision.stdout.strip() if revision.returncode == 0 else None
+    except OSError:
+        commit = None
+    previous = None
+    if checkpoint is not None:
+        saved = getattr(checkpoint, "training_state", None)
+        if isinstance(saved, Mapping):
+            candidate = saved.get("provenance")
+            if isinstance(candidate, Mapping):
+                previous = dict(candidate)
+    history = [] if previous is None else list(previous.get("history", []))
+    if previous is not None:
+        history.append({key: value for key, value in previous.items() if key != "history"})
+    provenance = {
+        "source_sha256": digest.hexdigest(),
+        "git_commit": commit,
+        "initialized_from": None if args.initialize is None else str(args.initialize),
+        "initialized_sha256": _artifact_sha256(args.initialize),
+        "demonstrations": None if args.demonstrations is None else str(args.demonstrations),
+        "demonstrations_sha256": _artifact_sha256(args.demonstrations),
+        "resumed_from": None if args.resume is None else str(
+            _resume_checkpoint_path(args.checkpoint_dir, args.resume)
+        ),
+        "resume_checkpoint_sha256": _artifact_sha256(
+            _resume_checkpoint_path(args.checkpoint_dir, args.resume)
+        ),
+        "history": history,
+    }
+    if previous is not None:
+        for name in ("initialized_from", "initialized_sha256", "demonstrations", "demonstrations_sha256"):
+            provenance[name] = previous.get(name)
+    return provenance
+
+
 def _new_run_directory(root: pathlib.Path) -> pathlib.Path:
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     return root / timestamp
@@ -910,6 +1150,13 @@ def _write_hyperparameters(writer: SummaryWriter, args: argparse.Namespace) -> N
         "target_kl": args.target_kl,
         "seed": args.seed,
         "updates": args.updates,
+        "imitation_epochs": args.imitation_epochs,
+        "curriculum": args.curriculum,
+        "curriculum_spec": args.curriculum_spec,
+        "reward_mode": args.reward_mode,
+        "score_scale": args.score_scale,
+        "initialize": None if args.initialize is None else str(args.initialize),
+        "demonstrations": None if args.demonstrations is None else str(args.demonstrations),
     }
     writer.add_text(
         "run/hyperparameters",
@@ -937,7 +1184,7 @@ def _remaining_iteration_range(completed: int, limit: int | None) -> Iterable[in
     )
 
 
-_TRAINING_CONFIG_KEYS = (
+_LEGACY_TRAINING_CONFIG_KEYS = (
     "dagger_iterations",
     "ppo_iterations",
     "horizon",
@@ -966,6 +1213,13 @@ _TRAINING_CONFIG_KEYS = (
     "target_kl",
     "seed",
 )
+_TRAINING_CONFIG_KEYS = _LEGACY_TRAINING_CONFIG_KEYS + (
+    "imitation_epochs",
+    "curriculum",
+    "curriculum_spec",
+    "reward_mode",
+    "score_scale",
+)
 
 
 def _training_state(
@@ -979,9 +1233,11 @@ def _training_state(
     buffer: DaggerBuffer,
     feature_size: int,
     rng: random.Random,
+    curriculum: TeacherCurriculum | None = None,
+    provenance: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     return {
-        "state_version": 3,
+        "state_version": 4,
         "phase": phase,
         "iteration": iteration,
         "dagger_completed": dagger_completed,
@@ -992,6 +1248,8 @@ def _training_state(
         "python_rng": random.getstate(),
         "dagger_rng": rng.getstate(),
         "torch_rng": torch.get_rng_state(),
+        "curriculum": None if curriculum is None else curriculum.state_dict(),
+        "provenance": None if provenance is None else dict(provenance),
     }
 
 
@@ -1008,7 +1266,8 @@ def _restore_training_state(
         )
     if not isinstance(raw, Mapping):
         raise CheckpointError("training_state must be a mapping")
-    if raw.get("state_version") != 3:
+    version = raw.get("state_version")
+    if type(version) is not int or version not in (3, 4):
         raise CheckpointError("unsupported training state version")
     phase = raw.get("phase")
     if phase not in ("dagger", "ppo"):
@@ -1040,8 +1299,20 @@ def _restore_training_state(
     config = raw.get("config")
     if not isinstance(config, Mapping):
         raise CheckpointError("training config must be a mapping")
-    if set(config) != set(_TRAINING_CONFIG_KEYS):
+    expected_config = (
+        _LEGACY_TRAINING_CONFIG_KEYS if version == 3 else _TRAINING_CONFIG_KEYS
+    )
+    if set(config) != set(expected_config):
         raise CheckpointError("training config fields do not match this trainer")
+    config = dict(config)
+    if version == 3:
+        config.update(
+            imitation_epochs=0,
+            curriculum="fixed",
+            curriculum_spec=asdict(CurriculumSpec()),
+            reward_mode="shaped",
+            score_scale=1_000_000.0,
+        )
     _validate_saved_config(config)
     for name in _TRAINING_CONFIG_KEYS:
         option = f"--{name.replace('_', '-')}"
@@ -1084,6 +1355,7 @@ def _restore_training_state(
         "python_rng": python_rng,
         "dagger_rng": dagger_rng,
         "torch_rng": torch_rng,
+        "curriculum": raw.get("curriculum"),
     }
 
 
@@ -1099,6 +1371,8 @@ def _validate_saved_config(config: Mapping[object, object]) -> None:
         "ppo_iterations": _nonnegative_iteration_limit,
         "horizon": _positive_int,
         "updates": _nonnegative_int,
+        "imitation_epochs": _nonnegative_int,
+        "score_scale": _positive_float,
         "batch_size": _positive_int,
         "buffer_capacity": _positive_int,
         "learning_rate": _positive_float,
@@ -1121,6 +1395,14 @@ def _validate_saved_config(config: Mapping[object, object]) -> None:
         "max_grad_norm": _positive_float,
     }
     try:
+        if config["reward_mode"] not in ("score", "shaped"):
+            raise ValueError("unknown reward mode")
+        if config["curriculum"] not in ("gated", "fixed"):
+            raise ValueError("unknown curriculum")
+        curriculum_spec = config["curriculum_spec"]
+        if not isinstance(curriculum_spec, Mapping):
+            raise ValueError("curriculum_spec must be a mapping")
+        CurriculumSpec(**dict(curriculum_spec))
         bomb_fraction = config["bomb_fraction"]
         if (
             bomb_fraction is not None

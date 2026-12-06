@@ -25,6 +25,7 @@ class Step:
     reward: float
     next_observation: Observation
     terminated: bool
+    frames: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +97,7 @@ def run_episode(
                         reward=reward,
                         next_observation=observation,
                         terminated=terminated,
+                        frames=transition.frames,
                     )
                 )
             if terminated:

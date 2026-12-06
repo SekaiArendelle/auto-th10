@@ -1,7 +1,9 @@
 import unittest
 
-from auto_th10 import Action, Th10Env
-from fakes import FakeSession, make_environment, make_snapshot
+from unittest import mock
+
+from auto_th10 import Action, Th10Env, Transition
+from fakes import FakeSession, make_environment, make_snapshot, observe
 from training.loop import run_episode, run_episodes
 from training.policy import FixedPolicy
 
@@ -32,6 +34,27 @@ class RunEpisodeTests(unittest.TestCase):
         self.assertEqual([step.action for step in steps], [Action.SHOOT, Action.SHOOT])
         self.assertEqual([step.index for step in steps], [0, 1])
         self.assertTrue(steps[-1].terminated)
+
+    def test_step_frames_keep_the_environment_delta_including_zero_terminal(self) -> None:
+        for frames in (0, 7):
+            with self.subTest(frames=frames):
+                env = build_env(make_snapshot())
+                observation = observe(make_snapshot())
+                transition = Transition(
+                    observation=observation,
+                    action=Action.RIGHT,
+                    next_observation=observe(make_snapshot(lives=-1, game_over=True)),
+                    frames=frames,
+                    terminated=True,
+                )
+                steps = []
+                with (
+                    mock.patch.object(env, "reset", return_value=observation),
+                    mock.patch.object(env, "step", return_value=transition),
+                ):
+                    run_episode(env, FixedPolicy(), on_step=steps.append)
+                self.assertEqual(steps[0].frames, frames)
+                self.assertEqual(steps[0].action, Action.RIGHT)
 
     def test_stops_at_the_step_limit(self) -> None:
         env = build_env(make_snapshot(), make_snapshot(score=1), make_snapshot(score=2))

@@ -20,6 +20,13 @@ class ImitationLoss:
 
 @dataclass(frozen=True, slots=True)
 class ImitationMetrics:
+    """Training diagnostics; undefined positive-class rates are ``None``.
+
+    Precision needs a predicted bomb and recall needs a teacher bomb label.
+    Nontrivial safety excludes rows where every movement is marked safe. These
+    post-update batch metrics are not online validation for handing off control.
+    """
+
     total: float
     movement: float
     safe_movement: float
@@ -27,6 +34,9 @@ class ImitationMetrics:
     movement_accuracy: float
     safe_movement_accuracy: float
     bomb_accuracy: float
+    bomb_precision: float | None = None
+    bomb_recall: float | None = None
+    nontrivial_safe_movement_accuracy: float | None = None
 
 
 def imitation_loss(
@@ -105,12 +115,23 @@ def update_imitation(
         output = model(observations)
         movement = output.movement_logits.argmax(dim=-1)
         bomb = output.bomb_logits.argmax(dim=-1)
+        nontrivial_safe_accuracy = None
         if teacher_safe_movements is None:
             safe = movement == teacher_actions[:, 0]
         else:
             safe = teacher_safe_movements.gather(
                 1, movement.unsqueeze(1)
             ).squeeze(1)
+            nontrivial = ~teacher_safe_movements.all(dim=1)
+            if bool(nontrivial.any().item()):
+                nontrivial_safe_accuracy = float(
+                    safe[nontrivial].float().mean().item()
+                )
+        predicted_bombs = bomb == 1
+        teacher_bombs = teacher_actions[:, 1] == 1
+        true_positives = int((predicted_bombs & teacher_bombs).sum().item())
+        predicted_positives = int(predicted_bombs.sum().item())
+        label_positives = int(teacher_bombs.sum().item())
     return ImitationMetrics(
         total=float(losses.total.detach().item()),
         movement=float(losses.movement.detach().item()),
@@ -121,6 +142,11 @@ def update_imitation(
         ),
         safe_movement_accuracy=float(safe.float().mean().item()),
         bomb_accuracy=float((bomb == teacher_actions[:, 1]).float().mean().item()),
+        bomb_precision=(
+            true_positives / predicted_positives if predicted_positives else None
+        ),
+        bomb_recall=true_positives / label_positives if label_positives else None,
+        nontrivial_safe_movement_accuracy=nontrivial_safe_accuracy,
     )
 
 
