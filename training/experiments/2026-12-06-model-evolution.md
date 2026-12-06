@@ -664,3 +664,37 @@ dangers, observed counters from exact physical frames, and net life changes
 from complete event counts. No model is promoted or curriculum gate relaxed
 by this registration. The teacher lifecycle correction remains deferred until
 the frozen offline pair is complete.
+
+### Versioned pre-model planning correction
+
+The first v1 plan stopped before any model/runtime stage: the unchanged blanket
+`.lock` write ban rejected the evidence copy `source-snapshot/pixi.lock`.
+Its `prepared/FAILURE.json`, partial snapshot and all 20 existing v1 files remain
+preserved and SHA-bound in
+`post96-sampling-execution-v2/v1-failure-preserved.json`; v1 was not retried.
+
+The isolated v2 changes only the evidence-copy filename to
+`pixi.lock.snapshot`, uses the same mapping during creation and verification,
+and updates version paths and a focused regression check. The original
+`pixi.lock` and all lock-file write bans remain intact. Runtime, metadata parser
+and fixed protocol are byte-identical to v1. Focused independent review
+`bg_mxcbg3ax_2e80002f` found no P0-P2 issue. Primary checks passed 29 normal /
+29 optimized runner checks, 6 / 6 supervisor checks and six script compiles;
+those checks used no real models or child stages.
+
+Before any v2 stage, the primary exclusively published the path-only live
+registration amendment `sampling-pair-live-preregistration-v2.json`, SHA-256
+`3ce57b98e73f7a5889a04bb24ea4b0654ad97655bd6419b24a5b3a722e942f2f`.
+It binds the original registration and preserved failure, replaces only the
+A/B candidate output version paths, and retains the fixed training recipe,
+nine-game order and reporting/selection rules.
+
+The real v2 plan then passed and was read back before runtime execution:
+`post96-sampling-pair-v2/prepared/plan.json`, SHA-256
+`b1ae059b9ef1d2be439e9e4314b0d5c2f5b942168949ddb1b308433ea40b03d5`.
+All 95 bound inputs were unchanged, including 52 production-source entries;
+the actual small ZIP labels/end flags confirmed train93,450/50 and
+suffix26,624/15. Only metadata and the four small label/end storages were
+opened, with the features storage left inert. The lock snapshot matched the
+original SHA. This validates planning and archive compatibility, not yet a
+successful model update, checkpoint roundtrip or live result.
