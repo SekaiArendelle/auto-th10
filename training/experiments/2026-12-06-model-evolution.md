@@ -698,3 +698,78 @@ suffix26,624/15. Only metadata and the four small label/end storages were
 opened, with the features storage left inert. The lock snapshot matched the
 original SHA. This validates planning and archive compatibility, not yet a
 successful model update, checkpoint roundtrip or live result.
+
+### Fixed-budget replacement-sampling pair: actual offline execution
+
+Both v2 arms and the deferred description completed in three separate isolated
+processes, with zero exit codes and matching PASS receipts. Each arm performed
+366 complete 256-row updates: 93,696 draws per arm, 187,392 total. A used natural
+sampling with replacement; B requested one positive per batch through the
+existing sampler. These are eval-only iteration0 / beta1 checkpoints with
+`training_state=None`; neither replaces the protected baseline or source.
+
+The initial-state records were exactly equal, including every model tensor,
+fresh empty Adam, seed1729 RNG state and ordered all-11-field split identity
+`63177ede7cd7d37698b5e3003e02f5dc04aa8008a543d6a5d88d8691eceeba73`.
+Both real production update/clip/save/load paths completed. Parameters and Adam
+tensors remained finite; actor/shared weights changed while critic/value-head
+tensors and their absent optimizer state were preserved. Both optimizer
+roundtrips were exact. Unchanged critic/value-head tensors do not establish an
+unchanged value function because shared encoders changed.
+
+| Actual sampling | A: natural replacement | B: one positive per batch |
+| --- | ---: | ---: |
+| Positive-row exposures | 35 | 366 |
+| Distinct positive rows covered | 29/50 | 50/50 |
+| Batches with 0 / 1 / 2 positives | 332 / 33 / 1 | 0 / 366 / 0 |
+| Distinct training rows covered | 59,111 | 58,949 |
+| seed / online_v1 / online_v2 draws | 23,110 / 70,586 / 0 | 23,127 / 70,569 / 0 |
+
+The primary streamed every paired sample/update log and independently
+reconciled all 93,450 row-frequency entries per arm. Every returned row stayed
+inside the train prefix and every B batch contained exactly one positive.
+All 95 frozen inputs and 29 stage artifacts were rehashed. The primary audit is
+`post96-sampling-execution-v2/primary-evidence-audit.json`, SHA-256
+`66067dd333e136a1dbd5e6419554a408bc83c29994c0d6a919fc49461df28919`.
+Full numerical execution and roundtrips were verified; final peak memory was
+not instrumented, so no numeric peak is asserted.
+
+After both checkpoints were frozen and reloaded, the predeclared natural full
+train/suffix raw unmasked argmax descriptions were:
+
+| Description | A | B |
+| --- | ---: | ---: |
+| Train bomb TP / FN / FP / TN | 20 / 30 / 51 / 93,349 | 50 / 0 / 386 / 93,014 |
+| Train movement accuracy | 77.6244% | 77.6875% |
+| Suffix bomb TP / FN / FP / TN | 3 / 12 / 13 / 26,596 | 10 / 5 / 82 / 26,527 |
+| Suffix movement accuracy | 75.7700% | 75.6761% |
+
+The suffix has historical fitting exposure; it is not independent fresh
+validation. This fixed result shows the existing sampler's combined prior
+change: B increases raw positive recall and false positives together. It
+resamples complete rows, including movement and safe-set targets, with the
+production weighted-CE denominator and no importance correction. It is not a
+pure variance ablation, and repeated rows do not add independent danger
+scenarios. Historical episode1 was neither read nor inferred. No budget,
+threshold, epoch or candidate selection changed from these descriptions.
+
+The description result SHA-256 is
+`db152a997c002e9ba17a418c69ed5b8f18d7adef4f607aa4c5e9842676de5c59`.
+The frozen candidate hashes are:
+
+- A: `7277909a72d89377640e5005ae34967c25acf7926a059972527f608134d6cc6b`.
+- B: `2f51f4865d9e14502a42d2c7958485213ad38d7b9f35863f0e38d16dbb4c2009`.
+
+Independent read-only review `bg_mxcbqevr_3b436f02` found no P0-P2 issue.
+The reviewer separately rehashed all 95 inputs, 58 source snapshots, 29 stage
+artifact entries and 20 preserved v1 files, and streamed all 732 paired
+sample/update records. It also reconciled RNG chains, losses/denominators,
+Adam steps, clipping relations, tensor-group summaries and all raw descriptive
+rates. This checked record integrity and consistency without loading a model,
+reconstructing tensors, rerunning inference or touching the game. The bound
+review receipt is `post96-sampling-execution-v2/independent-reviews-v1.json`,
+SHA-256 `f076055a5b727eebc4a06ddbd70b7ed3ece7f30f95fbb7fa14be6aec6fa19913`.
+
+Both candidates remain scheduled for the same preregistered nine-game fresh
+baseline comparison. These offline descriptions establish neither score
+improvement nor PPO readiness, and no candidate is promoted.
