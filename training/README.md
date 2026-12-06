@@ -255,13 +255,22 @@ top-level `provenance`; `training_state` remains `None`.
 Offline fitting never opens the game. Each epoch visits every training example
 once, without replacement. Where episode boundaries permit, whole recorded
 episodes are held out in input order; sources need not share a wall clock. Otherwise
-the report explicitly describes training-data fit, not validation. A saved DAgger
-aggregate is another source of real teacher
-labels:
+the report explicitly describes training-data fit, not validation. A suffix already
+used to train an `--initialize` checkpoint is not independent unseen validation,
+even if the current fitting command reserves it. A saved DAgger aggregate is another
+source of real teacher labels:
 
 ```powershell
 pixi run python -m training.pretrain --buffer-checkpoint runs/ppo/latest.pt --epochs 20 --out runs/pretrained/aggregate.pt
 ```
+
+`--bomb-positive-weight` (default 4) changes only the positive-class supervised
+bomb loss; it does not resample movement or bomb examples. Each epoch reports
+natural full-set counts and raw-head bomb predictions, before the deployment
+`bomb_allowed` mask. Recall divides by teacher positives, precision by predicted
+positives, and false-positive rate by negative labels; an absent denominator is
+`None`. Compare these together rather than treating rare-class accuracy as evidence
+of useful bombing. Fit parameters, including this weight, are saved in provenance.
 
 The output is an evaluation-only checkpoint. Start a fresh online experiment
 with `--initialize`, optionally seeding its aggregate with the original complete

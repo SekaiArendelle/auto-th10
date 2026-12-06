@@ -30,15 +30,28 @@ from .rl.features import FeatureSpec
 from .rl.imitation import imitation_loss, update_imitation
 from .rl.model import ActorCritic, ModelSpec
 
-_BOMB_POSITIVE_WEIGHT = 4.0
+_DEFAULT_BOMB_POSITIVE_WEIGHT = 4.0
 _SAFE_MOVEMENT_COEFFICIENT = 0.25
 
 
 @dataclass(frozen=True, slots=True)
 class _FitMetrics:
+    """Natural full-set raw-head counts, without the deployment bomb mask.
+
+    Recall divides by teacher positives, precision by predicted positives and
+    false-positive rate by negative labels. An absent denominator yields None.
+    """
+
     loss: float
     preferred_accuracy: float
     bomb_recall: float | None
+    samples: int
+    bomb_teacher_positives: int
+    bomb_predicted_positives: int
+    bomb_true_positives: int
+    bomb_negative_labels: int
+    bomb_precision: float | None
+    bomb_false_positive_rate: float | None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -59,6 +72,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="maximum retained samples with --demonstrations across all sources; counts report eviction",
     )
     parser.add_argument("--learning-rate", type=_positive_float, default=3e-4)
+    parser.add_argument(
+        "--bomb-positive-weight", type=_positive_float32, default=_DEFAULT_BOMB_POSITIVE_WEIGHT,
+        help="positive bomb class weight in supervised CE (default: 4); sampling is unchanged",
+    )
     parser.add_argument("--out", type=pathlib.Path, required=True)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
@@ -160,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         provenance["fit"] = {
             "epochs": args.epochs, "batch_size": args.batch_size,
             "learning_rate": args.learning_rate, "seed": args.seed,
+            "bomb_positive_weight": args.bomb_positive_weight,
             "buffer_capacity": buffer.capacity,
             "source_transitions": summary.transitions if source is None else None,
             "retained_samples": len(buffer), "training_samples": len(training),
@@ -172,23 +190,43 @@ def main(argv: list[str] | None = None) -> int:
             if initial is None else initial.model
         )
         optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate)
+        print(
+            "bomb diagnostics: raw-head predictions without deployment bomb_allowed mask; "
+            "recall denominator=bomb_teacher_positives; "
+            "precision denominator=bomb_predicted_positives; "
+            "false-positive rate denominator=bomb_negative_labels"
+        )
         for epoch in range(1, args.epochs + 1):
             model.train()
             for batch in training.iter_batches(args.batch_size, rng=rng):
-                update_imitation(
+                update_metrics = update_imitation(
                     model,
                     optimizer,
                     batch.observations,
                     batch.teacher_actions,
                     teacher_safe_movements=batch.teacher_safe_movements,
-                    bomb_positive_weight=_BOMB_POSITIVE_WEIGHT,
+                    bomb_positive_weight=args.bomb_positive_weight,
                     safe_movement_coefficient=_SAFE_MOVEMENT_COEFFICIENT,
                 )
-            metrics = _evaluate(model, training, batch_size=args.batch_size)
+                if not all(math.isfinite(value) for value in (
+                    update_metrics.total, update_metrics.movement,
+                    update_metrics.safe_movement, update_metrics.bomb,
+                    _float32_bomb_weight_sum(batch.teacher_actions, args.bomb_positive_weight),
+                )):
+                    raise ValueError(
+                        f"non-finite training loss or bomb weight sum at epoch {epoch}"
+                    )
+            metrics = _evaluate(
+                model, training, batch_size=args.batch_size,
+                bomb_positive_weight=args.bomb_positive_weight,
+            )
             report = f"epoch={epoch}/{args.epochs} {_format_metrics('train', metrics)}"
             if held_out is not None:
                 report += " " + _format_metrics(
-                    "held_out", _evaluate(model, held_out, batch_size=args.batch_size)
+                    "held_out", _evaluate(
+                        model, held_out, batch_size=args.batch_size,
+                        bomb_positive_weight=args.bomb_positive_weight,
+                    )
                 )
             print(report)
         _save_exclusive(
@@ -244,8 +282,24 @@ def _split_episodes(
     return subset(0, split), subset(split, len(buffer))
 
 
+def _float32_bomb_weight_sum(
+    teacher_actions: torch.Tensor, bomb_positive_weight: float
+) -> float:
+    """Mirror the CE denominator, whose overflow can hide as a finite zero loss."""
+    weights = torch.tensor(
+        (1.0, bomb_positive_weight), dtype=torch.float32, device=teacher_actions.device
+    )
+    return float(weights[teacher_actions[:, 1]].sum().item())
+
+
 @torch.no_grad()
-def _evaluate(model: ActorCritic, buffer: DaggerBuffer, *, batch_size: int) -> _FitMetrics:
+def _evaluate(
+    model: ActorCritic,
+    buffer: DaggerBuffer,
+    *,
+    batch_size: int,
+    bomb_positive_weight: float = _DEFAULT_BOMB_POSITIVE_WEIGHT,
+) -> _FitMetrics:
     model.eval()
     count = 0
     movement_loss_sum = 0.0
@@ -253,6 +307,7 @@ def _evaluate(model: ActorCritic, buffer: DaggerBuffer, *, batch_size: int) -> _
     bomb_weight_sum = 0.0
     correct = 0
     bomb_positives = 0
+    bomb_predicted_positives = 0
     bomb_true_positives = 0
     # A separate deterministic shuffle keeps reporting from consuming the
     # training epoch RNG. Each stored row is still counted once.
@@ -262,9 +317,15 @@ def _evaluate(model: ActorCritic, buffer: DaggerBuffer, *, batch_size: int) -> _
             batch.observations,
             batch.teacher_actions,
             teacher_safe_movements=batch.teacher_safe_movements,
-            bomb_positive_weight=_BOMB_POSITIVE_WEIGHT,
+            bomb_positive_weight=bomb_positive_weight,
             safe_movement_coefficient=_SAFE_MOVEMENT_COEFFICIENT,
         )
+        if not all(math.isfinite(value.item()) for value in (
+            losses.total, losses.movement, losses.safe_movement, losses.bomb,
+        )) or not math.isfinite(
+            _float32_bomb_weight_sum(batch.teacher_actions, bomb_positive_weight)
+        ):
+            raise ValueError("non-finite evaluation loss or bomb weight sum")
         output = model(batch.observations)
         size = batch.teacher_actions.shape[0]
         count += size
@@ -280,27 +341,56 @@ def _evaluate(model: ActorCritic, buffer: DaggerBuffer, *, batch_size: int) -> _
         bomb_positives += positive_count
         # Weighted CE divides by class-weight sum, not batch size. Preserve
         # that denominator so a tail batch cannot change the reported loss.
-        bomb_weight = size + (_BOMB_POSITIVE_WEIGHT - 1.0) * positive_count
+        bomb_weight = (size - positive_count) + bomb_positive_weight * positive_count
         bomb_loss_sum += float(losses.bomb.item()) * bomb_weight
         bomb_weight_sum += bomb_weight
-        bomb_true_positives += int(
-            (positive & (output.bomb_logits.argmax(dim=-1) == 1)).sum().item()
-        )
+        predicted_positive = output.bomb_logits.argmax(dim=-1) == 1
+        bomb_predicted_positives += int(predicted_positive.sum().item())
+        bomb_true_positives += int((positive & predicted_positive).sum().item())
     if not count:
         raise ValueError("cannot evaluate an empty buffer")
+    loss = movement_loss_sum / count + bomb_loss_sum / bomb_weight_sum
+    if not math.isfinite(loss):
+        raise ValueError("non-finite evaluation loss")
+    bomb_negatives = count - bomb_positives
     return _FitMetrics(
-        loss=movement_loss_sum / count + bomb_loss_sum / bomb_weight_sum,
+        loss=loss,
         preferred_accuracy=correct / count,
         bomb_recall=None if not bomb_positives else bomb_true_positives / bomb_positives,
+        samples=count,
+        bomb_teacher_positives=bomb_positives,
+        bomb_predicted_positives=bomb_predicted_positives,
+        bomb_true_positives=bomb_true_positives,
+        bomb_negative_labels=bomb_negatives,
+        bomb_precision=(
+            None if not bomb_predicted_positives
+            else bomb_true_positives / bomb_predicted_positives
+        ),
+        bomb_false_positive_rate=(
+            None if not bomb_negatives
+            else (bomb_predicted_positives - bomb_true_positives) / bomb_negatives
+        ),
     )
 
 
 def _format_metrics(prefix: str, metrics: _FitMetrics) -> str:
     recall = "None" if metrics.bomb_recall is None else f"{metrics.bomb_recall:.6f}"
+    precision = "None" if metrics.bomb_precision is None else f"{metrics.bomb_precision:.6f}"
+    false_positive_rate = (
+        "None" if metrics.bomb_false_positive_rate is None
+        else f"{metrics.bomb_false_positive_rate:.6f}"
+    )
     return (
         f"{prefix}_loss={metrics.loss:.6f} "
         f"{prefix}_preferred_accuracy={metrics.preferred_accuracy:.6f} "
-        f"{prefix}_bomb_recall={recall}"
+        f"{prefix}_bomb_recall={recall} "
+        f"{prefix}_samples={metrics.samples} "
+        f"{prefix}_bomb_teacher_positives={metrics.bomb_teacher_positives} "
+        f"{prefix}_bomb_predicted_positives={metrics.bomb_predicted_positives} "
+        f"{prefix}_bomb_true_positives={metrics.bomb_true_positives} "
+        f"{prefix}_bomb_negative_labels={metrics.bomb_negative_labels} "
+        f"{prefix}_bomb_precision={precision} "
+        f"{prefix}_bomb_false_positive_rate={false_positive_rate}"
     )
 
 
@@ -349,6 +439,9 @@ def _save_exclusive(
     A private staging directory also isolates the checkpoint writer's temporary
     name from existing user data. An output created by a concurrent writer wins.
     """
+    for name, value in model.state_dict().items():
+        if not bool(torch.isfinite(value).all().item()):
+            raise ValueError(f"model tensor {name!r} contains non-finite values")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".pretrain-", dir=output.parent) as directory:
         staged = pathlib.Path(directory) / "model.pt"
@@ -389,6 +482,14 @@ def _positive_float(value: str) -> float:
     checked = float(value)
     if not math.isfinite(checked) or checked <= 0.0:
         raise argparse.ArgumentTypeError("must be positive and finite")
+    return checked
+
+
+def _positive_float32(value: str) -> float:
+    checked = _positive_float(value)
+    represented = torch.tensor(checked, dtype=torch.float32).item()
+    if not math.isfinite(represented) or represented <= 0.0:
+        raise argparse.ArgumentTypeError("must be positive and finite in float32")
     return checked
 
 
