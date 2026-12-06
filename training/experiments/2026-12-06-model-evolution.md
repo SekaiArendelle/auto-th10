@@ -828,3 +828,98 @@ no P0-P2 finding. The main agent reviewed that result and exclusively published
 The plan creation is consumed; no case had started at this checkpoint. Future
 execution still requires each live image, fresh start, full ending and strict
 cleanup gate; this preparation establishes no real-game result.
+
+### Sampling-pair complete nine-game description
+
+All nine cases subsequently ran exactly once in the registered order. Every
+case began from a fresh title/Easy/Reimu/A configuration, independently checked
+from its weapon image, and recorded the same initial raw counter 120, score 0,
+power 0, lives 2 and player position `(0, 400)`. Every case reached `game_over`
+without a cap. All prepare/run exits were zero, both error fields were null,
+cleanup reported `outside_stage`/`game_over`, and the controller lock was released.
+Production teacher code remained unchanged throughout these games.
+
+Scores below retain the original snapshot `score` field; the game HUD displays
+ten times that value. Frames are cumulative observed counter increments, not a
+claim of exact physical survival frames. BOMB counts are requests.
+
+| Order | Model/case | Raw score | Frames | Steps | BOMB requests | TP/FN/FP/TN |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 1 | base1 | 413,908 | 7,765 | 7,586 | 4 | 0/8/4/7574 |
+| 2 | A1 | 413,545 | 7,513 | 7,346 | 0 | 0/41/0/7305 |
+| 3 | B1 | 503,320 | 10,227 | 10,080 | 5 | 1/3/4/10072 |
+| 4 | A2 | 384,906 | 6,009 | 5,859 | 0 | 0/13/0/5846 |
+| 5 | B2 | 763,108 | 15,932 | 15,724 | 8 | 1/9/7/15707 |
+| 6 | base2 | 592,491 | 10,758 | 10,609 | 5 | 0/12/5/10592 |
+| 7 | B3 | 734,233 | 17,969 | 17,816 | 9 | 2/3/7/17804 |
+| 8 | base3 | 642,194 | 12,112 | 11,933 | 8 | 1/12/7/11913 |
+| 9 | A3 | 590,287 | 11,578 | 11,413 | 3 | 1/4/2/11406 |
+
+The primary comparison uses only these three new baseline games. Earlier
+coverage results remain a separate historical reference.
+
+| Model, n=3 each | Mean raw score | Median raw score | Mean frames | Median frames |
+| --- | ---: | ---: | ---: | ---: |
+| Protected baseline | 549,531.00 | 592,491 | 10,211.67 | 10,758 |
+| A, natural sampling | 462,912.67 | 413,545 | 8,366.67 | 7,513 |
+| B, one positive per batch | 666,887.00 | 734,233 | 14,709.33 | 15,932 |
+
+Against the fresh baseline, A's descriptive mean/median score differences are
+-15.76%/-30.20%, and its mean/median frame differences are -18.07%/-30.16%.
+B's corresponding differences are +21.36%/+23.92% for score and
++44.04%/+48.09% for observed frames. These are three-game descriptions, without
+verified game RNG pairing or a claim of significance or stable improvement.
+Whole-row resampling changes movement, safety and bomb-prior exposure together;
+this is not a pure variance ablation or proof of a bomb-head causal mechanism.
+
+| Model | BOMB requests | TP/FN/FP/TN | Observed life decreases/increases |
+| --- | ---: | --- | --- |
+| Protected baseline | 17 | 1/32/16/30079 | 9/0 |
+| A | 3 | 1/58/2/24557 | 9/0 |
+| B | 22 | 4/15/18/43583 | 9/0 |
+
+These confusion counts use feedback-dependent per-decision teacher annotations,
+not independent crisis events or a common held-out state set. A request does not
+prove bomb activation. Life differences are adjacent-snapshot net-change lower
+bounds, not verified death/extend event totals. Every individual case recorded
+three decreases and zero increases.
+
+The frozen `compare` entry point ran once and produced
+`sampling-pair-live-v1/comparison.json`, SHA-256
+`14dd0f1295231163bb7b5feae10d4a6866318e2675a2a205c2d2eca1d101d07e`,
+with status `DESCRIPTIVE ONLY; all nine complete`. Its 162 completion-evidence
+entries are the nine sets of 16 case files and two sequence gates. The primary
+agent independently rehashed all 162, matched the original JSON logs and result
+projections, closed each frame histogram and confusion/request count, and
+recomputed all group statistics and baseline differences. Its exclusively
+created read-back receipt is `sampling-pair-live-v1/comparison-primary-audit.json`,
+SHA-256 `14c3a4ab1c0c1b5ed9a48f90989c77800107bd2fb38dc44fbe733b8c174602b4`.
+Independent final review `bg_mxceked1_9513390c` found no actionable P0-P2 issue.
+It rehashed all 162 completion files (66,852,682 bytes), all 18 gates and their
+1,233 predecessor/72 case-preparation identity references, 124 current/frozen
+source bindings, and the three checkpoints plus protected baseline. Its 18
+newly inspected images and the earlier reviewers' 36 cover all 54 case images.
+The exclusive read-back receipt is
+`sampling-pair-live-v1/comparison-independent-review.json`, SHA-256
+`d2c03a4c1d8f5f90ec5d06dcaa887ebe8454a69d5ad03ca61c5492679fbf6fe6`.
+The main agent reproduced the full normalized completion-manifest SHA-256
+`7becae9f36a249fd87ecb489b36d8f62539380dbdfdef70ff5f9b2e4c916158c`.
+
+One visual limitation remains: base3's end HUD reads 6,420,140, while its raw
+result 642,194 corresponds to 6,421,940 HUD units. The main agent also inspected
+the original image. Result and end capture were separate calls; the evidence
+does not prove the cause of their difference. The snapshot result remains the
+registered statistical input, identical to its complete-episode log record;
+the screenshot is not exact independent final-score corroboration. Neither
+record was rewritten, and the case was not repeated or substituted.
+
+A primary receipt helper initially compared a normalized two-field identity
+against a three-field identity containing `path`; it failed before writing the
+receipt. That failed helper attempt is preserved in
+`comparison-independent-receipt-check-failure-v1.json`. After correcting only
+the read-only normalization check, all canonical hashes matched the independent
+review. No scientific stage was repeated.
+
+The protected `runs/ppo/latest.pt` still matches the original baseline SHA.
+No candidate is promoted, no checkpoint is replaced, and the curriculum remains
+DAgger96/PPO0 with `ready_for_ppo=false`.
