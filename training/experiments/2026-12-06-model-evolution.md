@@ -620,3 +620,47 @@ one-step shift or verified hidden future input; possible clipping/latency
 limitations remain unproved. A minimal explicit-episode-reset correction is
 being scoped separately. No source, dataset, label, model, threshold or gate is
 changed by this research, and it does not modify the fixed sampling experiment.
+
+## Prospective equal-budget sampling and fresh-baseline follow-up
+
+Before any sampling `prepared`, `arm-A`, `arm-B`, or `description` stage existed,
+the primary exclusively published
+`sampling-pair-live-preregistration-v1.json`, SHA-256
+`9e2c96f8f0476dfa764e4bdc9dcaa5d092fa7e3ffbfae78b8c71374122d9fc1d`.
+This is a prospective design, not an executed training or game plan. The
+sampling runner remains in static/mock review; no real model was loaded or
+updated for the new pair at registration.
+
+Both arms start separately from frozen online96, use the actual production
+terminal-boundary split (93,450 training rows / 50 positives; 26,624 suffix
+rows / 15 positives), and verify all 11 ordered row fields against that source.
+A uses natural replacement sampling; B requests `bomb_fraction=1/256`, exactly
+one positive per complete batch. Each receives 366 updates of 256 rows,
+93,696 draws, with production imitation updates, fresh Adam and RNG seed1729,
+lr0.0001, positive weight16, safe coefficient0.25, clipping0.5, and one CPU
+thread. Source optimizer, curriculum and RNG are not restored. This compares
+whole-row sampling distributions; it is not an importance-corrected variance
+ablation. The previous without-replacement coverage fork is not arm A.
+
+Only after both fixed candidates and their predetermined natural train/suffix
+raw descriptions succeed and pass independent review will a new live plan bind
+their actual hashes. Both arms are then evaluated; those raw descriptions do
+not select an arm, epoch, threshold, game order or game count. Three newly
+collected baseline1184 games provide the primary live reference. The fixed
+nine-game order is `base1, A1, B1, A2, B2, base2, B3, base3, A3`, balancing each
+model across the three temporal blocks and positions. All games use the same
+complete fresh-title Easy / Reimu-A protocol as earlier controlled runs, with
+no step cap and primary-agent-only game access. The baseline is the preserved
+`baseline-iteration1184.pt`, SHA-256
+`dc69219ed613f47893b06df7f0cd3294c52a9be806426a199dbdecd7cf46a480`.
+
+The planned report includes all nine cases and each model's mean and median
+score and observed frame-counter deltas; prior baseline results remain separate
+historical references. This is exploratory n=3 per model with one training
+seed. Balanced order does not verify game RNG or create paired trials, and it
+does not establish significance, stable improvement or general causality.
+Requests remain distinct from bomb activations, repeated FN from independent
+dangers, observed counters from exact physical frames, and net life changes
+from complete event counts. No model is promoted or curriculum gate relaxed
+by this registration. The teacher lifecycle correction remains deferred until
+the frozen offline pair is complete.
