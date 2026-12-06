@@ -529,3 +529,64 @@ Independent review `bg_mxca2a2f_39f01dd9` recalculated the raw results, checked
 found no P0-P2 issue. Its receipt is
 `initializer-recheck-v1/independent-review-v1.json`; the reviewer did not re-run
 any game, comparison, training or holdout inference. `git diff --check` passed.
+
+## Complete three-game coverage-fork comparison
+
+The fixed coverage candidate was evaluated in its own three new, complete
+Easy/Reimu-A games after the initializer comparison had been published. Plan
+`coverage-recheck-v1/plan.json`, SHA-256
+`33eb6760485b6fc4df0d5dd4532a97c256e4ffc7b497c8dc5053bed016727d4f`,
+bound the candidate, six frozen tools, nine training receipts and both previous
+comparison hashes before play. Reused `initializer_plan` metadata keys point
+to this coverage plan; the actual launch command and loaded model identify the
+coverage candidate, not the initializer. Each game again began from a fresh
+title, checked Easy/Reimu-A and paused raw120/score0/power0/lives2/player(0,400),
+without a step cap.
+
+| Coverage case | Score | Observed frames | Steps | Bomb requests | TP / FN / FP / TN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| controlled-coverage-w16-1 | 371,508 | 6,054 | 6,021 | 0 | 0 / 8 / 0 / 6,013 |
+| controlled-coverage-w16-2 | 407,111 | 7,072 | 7,033 | 1 | 1 / 60 / 0 / 6,972 |
+| controlled-coverage-w16-3 | 607,130 | 7,579 | 7,529 | 0 | 0 / 19 / 0 / 7,510 |
+
+All reached complete `game_over`, exited 0, recorded null error/cleanup error
+and released the controller lock. Aggregate bomb confusion is TP 1 / FN 87 / FP 0 /
+TN 20,495 with one request. The 60 FNs in the second case are decision-level
+misses, not evidence for 60 independent danger events. Observed life changes
+again total decreases 9/increases 0 as lower bounds, not exact event counts.
+
+The four exploratory three-game summaries, retaining their distinct games:
+
+| Model | Mean score | Mean observed frames | Median score | Median observed frames |
+| --- | ---: | ---: | ---: | ---: |
+| Frozen baseline iteration1184 | 476,112 | 7,514 | 396,965 | 6,258 |
+| Offline initializer | 468,296.6667 | 8,662.6667 | 387,629 | 7,624 |
+| Online DAgger96 / PPO0 | 337,363 | 6,746.6667 | 339,928 | 6,646 |
+| Fixed offline coverage fork | 461,916.3333 | 6,901.6667 | 407,111 | 7,072 |
+
+Coverage's mean score remains **2.9816% below baseline**, and its mean observed
+frames are **8.1492% lower**. Against online96, those means increase 36.9197% and
+2.2974%; against the initializer, they decrease 1.3625% and 20.3286%. Its median
+score/frames exceed baseline medians while its means remain below; neither
+statistic alone establishes a stable improvement. The fork scored above
+online96 in this set of games, without an isolated causal claim about coverage.
+It did not beat the frozen baseline's means and is **not promoted**.
+
+The exclusive `coverage-recheck-v1/comparison.json`, SHA-256
+`9a51ce328b5035ddc874debb72a13a024e14bfba165180b5e29365f9dd589baf`,
+recomputed all 12 raw complete cases, matched both preceding summaries and
+verified their original hashes. It preserves the legacy baseline1 cleanup
+limitation and frame-counter/reset, request-count and life-count boundaries.
+Four models now reuse the same three historical baseline games: this is
+exploratory screening, without verified RNG pairing, statistical significance
+or proof of stage/seed stability. No protected checkpoint is replaced, and
+this evaluation-only fork still contributes zero PPO updates.
+
+Read-only acceptance `bg_mxcaegeu_6ef6eb74` found no P0-P2 issue after auditing
+all 12 raw cases, independently recomputing the four summaries, inspecting 18
+new-case images and checking six frozen tools, nine receipts, actual checkpoint
+commands and final documentation. Together with the earlier fixed-training and
+834-scenario adapter reviews, its attestation is retained in
+`coverage-recheck-v1/independent-reviews-v1.json`. The audit performed no new
+training, inference, checkpoint load, comparison publication or game operation.
+`git diff --check` passed.
