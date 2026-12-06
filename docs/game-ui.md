@@ -105,7 +105,7 @@ id and the cursor live in an object the game points at from a fixed address, and
 that pointer moves as the game changes screen, so it is read on every call rather
 than kept. The ids measured so far are a stage whose run is over (6), a menu (8),
 the ranking's name entry (12), the pause menu a running stage opens on `ESCAPE`
-(2), the confirmation its `Retry This Game` opens (4), and the screens between runs
+(2), the confirmation a pause action opens (4), and the screens between runs
 (21) - and anything else is reported as unknown rather than guessed at.
 
 A stage that is **playing** is one of those unknowns: its id reads 0, so
@@ -196,7 +196,7 @@ with its English underneath:
 | Entry | English | What it does |
 | --- | --- | --- |
 | `一時停止を解除する` | `Return to Game` | resumes the run |
-| `タイトル画面に戻る` | `Quit and Return to Select` | back to the title |
+| `タイトル画面に戻る` | `Quit and Return to Select` | back to the title, possibly after confirmation |
 | `最初からやり直す` | `Retry This Game` | asks a confirmation, then also ends at the title |
 
 **The cursor starts on the first entry here**, so a single `SHOOT` on a pause menu
@@ -220,6 +220,13 @@ with no stage behind it, which is where `Quit and Return to Select` goes; the
 title's demo then started on its own a few seconds later. Whether the same label
 behaves differently in the game over menu was not established. Answering `No` (the
 default) simply closes the box and stays paused.
+
+`Quit and Return to Select` can also open that confirmation. Measured on an Easy
+run with a nonzero score: setting and reading back pause cursor 1, then confirming
+once, opened `Really?` on id 4 with cursor 1 (`No`) and the stage clock still
+frozen. Moving up to `Yes` and confirming returned to the title. A driver must
+handle this page before waiting for the title; its screen id alone does not say
+whether Quit or Retry opened it.
 
 The confirmation is a page of its own too, and that matters more than it looks:
 measured the same way, the object reads id 4 while the box is up, and the same
