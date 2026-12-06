@@ -231,7 +231,10 @@ and the existing dialogue pulse convention. Stored transitions retain both full
 raw snapshots. The manifest records the feature bounds, policy parameters, source
 fingerprints and collection semantics version. Older unbounded-policy recordings
 remain valid data with their original producer identity; they are not equivalent
-to these new bounded-teacher recordings.
+to these new bounded-teacher recordings. The
+[2026-12-06 experiment log](experiments/2026-12-06-model-evolution.md) records a
+completed collection audit, whole-episode partition provenance, and the
+controlled fresh-game comparison protocol.
 
 Without an output option, collection generates a dataset directory in the store.
 `--out FILE` retains the original exclusive JSONL mode. Existing schema-2 files can
