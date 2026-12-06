@@ -401,3 +401,83 @@ controls. Real baseline JSON still aggregates to 476,112 / 7,514. Those tests
 mock model hashes, image stat, file outputs, and process creation; they do not
 substitute for the actual case hashes, captures, and terminal/cleanup evidence.
 `formal-tools-review-v1.json` binds the reviewed tool hashes and review records.
+
+## Frozen diagnosis and fixed offline coverage fork
+
+The independent `post96-bomb-diagnostic-v1` experiment preserved both input
+checkpoints and all labels. Its 120,074 stored rows contain only 65 teacher
+bomb-positive rows: 15 seed and 50 online. Of the online positives, 37 were ever
+sampled and 13 were never sampled. Across all 1,536 natural minibatches, 1,361
+contained no bomb positive. The 185 positive draws comprise 85 seed and 100
+online draws; repeats remain repeated labels, not independent hazards. Actual
+`beta=1` execution used the teacher throughout the online collection; learner
+predictions were recorded alongside it, without collecting a learner-controlled
+trajectory. Neither sparse sampling nor that distribution proves the cause of
+the observed score regression.
+
+At the final moving pre-update five-rollout gate, preferred agreement was
+68.5547% against 80%, danger-safe agreement was 98.3725% against 95%, and bomb
+recall was 0 against 90%. Its 5,120 rows included only one bomb positive against
+the required support of 20. These historical predictions do not independently
+evaluate the final frozen model. Default gate thresholds remain unchanged;
+no switch to a fixed schedule is used to claim PPO readiness.
+
+The complete historical episode1 still contains 13,668 rows and 13 bomb
+positives. Frozen raw predictions, without a deployment mask, are:
+
+| Model | Movement accuracy | Bomb TP / FN / FP / TN |
+| --- | ---: | ---: |
+| Offline initializer | 71.8393% | 2 / 11 / 39 / 13,616 |
+| Online96 | 77.1071% | 0 / 13 / 6 / 13,649 |
+| Fixed coverage fork | 77.2900% | 1 / 12 / 8 / 13,647 |
+
+This episode has already been inspected repeatedly and used in historical
+model selection. It is not a new independent holdout, and 13 related positive
+rows do not justify choosing another weight, threshold, epoch, or checkpoint.
+Raw and availability-conditioned results are kept separately in the diagnostic.
+Its source supplement explicitly records that direct identity captures for
+`training/trajectories.py` and `training/pretrain.py` came after inference; they
+match the archived sources and the final-audit source manifest already hashed
+by the primary diagnostic, rather than a fabricated pre-run capture.
+
+The subsequent `post96-coverage-pass-v1` configuration follows the proposal
+fixed before that diagnostic's inference. The real pretrain CLI loaded both
+weights and stored buffer from online96, keeping weight 16, learning rate 0.0001,
+batch 256, and seed 1729. CPU Torch/intra-op, inter-op, OMP and MKL were all 1. It made one
+natural no-replacement pass of the CLI's 93,450-row training prefix, including
+50 positive rows: 365 full batches and one batch 10, exactly 366 updates. The
+26,624-row suffix with 15 positives was reserved, not trained by this pass; it
+already participated in historical online fitting and is not fresh validation.
+Coverage here does not mean all 120,074 rows were traversed for optimization.
+
+The fixed candidate is
+`post96-coverage-pass-v1/candidate.pt`, SHA-256
+`bc7ae5a254c32f7dde26945645ba9c617af7b8553fbaf80128260d96b27351db`.
+The production CLI, launcher and shell exited 0. Real checkpoint loading,
+finite parameters/Adam/checked forward outputs, all 52 changed actor/shared
+state tensors, and six bitwise-unchanged value-head tensors were verified.
+Changed shared features can still change value outputs. Adam began empty and
+ended at 366; the saved checkpoint has iteration 0 and `training_state=None`.
+This is an evaluation-only offline fork with a fresh optimizer, not restored
+DAgger 97 or any PPO update. Its partition and optimizer reset also differ from
+continued natural DAgger, so this is not a causal single-factor ablation.
+
+The historical episode received one descriptive raw inference pass for this
+candidate, producing the table above; no parameter or checkpoint selection
+followed. All 54 input/source identities, the source checkpoint and three
+protected models remain unchanged. Logs, exclusive execution/exit records,
+parameter verification and a 62-artifact hash audit are retained. No additional
+game frames were collected by training. Formal initializer and coverage-fork
+comparisons use separate newly collected three-case sets; earlier games and
+the exploratory initializer pilot cannot be substituted into them.
+
+Independent read-only review `bg_mxc9kxyd_6e76fa70` found no P0-P2 issue after
+checking actual checkpoint ZIP parameters/Adam, labels/terminal boundaries,
+all 366 trace entries, source and artifact hashes, raw CLI logs and operation
+scope. It did not re-run training or holdout inference. Separate source review
+`bg_mxc9ao3f_553fcca6` verified teacher control and curriculum gates: changing
+`--bomb-fraction` resamples whole rows and changes movement/safety/bomb priors,
+not just positive exposure; restored runs keep the saved sampling/weight
+configuration. A different sampler would require an explicit new offline fork,
+not a misleading resume override. No such additional experiment is reported
+as executed here.
