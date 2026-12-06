@@ -131,6 +131,38 @@ class TrajectoryTests(unittest.TestCase):
                 with self.assertRaises(FrozenInstanceError):
                     info.kind = "legacy"
 
+    def test_writer_fast_gzip_round_trip_is_deterministic_and_hashes_exact_bytes(self) -> None:
+        rows = [dict(memory_row(), episode=episode) for episode in range(3)]
+        paths = [self.package(name, rows=rows) for name in ("first", "second")]
+        payloads = []
+        for path in paths:
+            info = open_dataset(path, expected_kind="memory")
+            payload = info.records_path.read_bytes()
+            # Gzip XFL=4 identifies the fastest level (1); omit names and timestamps
+            # so the same records keep producing the same compressed evidence.
+            self.assertEqual(payload[8], 4)
+            self.assertEqual(payload[3:8], bytes(5))
+            self.assertEqual(list(iter_rows(path, expected_kind="memory")), rows)
+            entry = info.manifest["files"][0]
+            self.assertEqual(entry["records"], len(rows))
+            self.assertEqual(entry["bytes"], len(payload))
+            self.assertEqual(entry["sha256"], hashlib.sha256(payload).hexdigest())
+            self.assertEqual(
+                dataset_fingerprint(path),
+                hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest(),
+            )
+            payloads.append(payload)
+        self.assertEqual(payloads[0], payloads[1])
+
+        # A timestamp-only change still decodes identically and has the same size,
+        # but the manifest must reject it because it hashes the exact gzip bytes.
+        changed = bytearray(payloads[0])
+        changed[4] = 1
+        self.assertEqual(gzip.decompress(changed), gzip.decompress(payloads[0]))
+        (paths[0] / "records.jsonl.gz").write_bytes(changed)
+        with self.assertRaisesRegex(ValueError, "SHA256"):
+            dataset_fingerprint(paths[0])
+
     def test_manifest_and_file_fingerprints_use_exact_bytes(self) -> None:
         path = self.package()
         manifest = path / "manifest.json"

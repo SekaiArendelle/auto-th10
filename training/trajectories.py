@@ -520,8 +520,10 @@ class DatasetWriter:
             self._directory_identity = _identity(_directory(path))
             raw = self._stack.enter_context((path / _RECORDS_NAME).open("xb"))
             self._owned_files[_RECORDS_NAME] = _identity(os.fstat(raw.fileno()))
+            # Live collection writes between steps while the game keeps running;
+            # compression CPU time can widen the frame interval before the next action.
             compressed = self._stack.enter_context(gzip.GzipFile(
-                filename="", mode="wb", fileobj=raw, mtime=0,
+                filename="", mode="wb", fileobj=raw, compresslevel=1, mtime=0,
             ))
             self._stream = self._stack.enter_context(io.TextIOWrapper(
                 compressed, encoding="utf-8", newline="\n",
