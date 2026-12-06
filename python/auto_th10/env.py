@@ -601,45 +601,68 @@ class Th10Env:
             time.sleep(self.poll_seconds)
 
     def _wait_until_resumed(self) -> tuple[int, Snapshot]:
-        """Return the first live or terminal snapshot after closing the pause."""
+        """Wait through a loading gap without sending another resume key."""
         deadline = time.monotonic() + self.frame_timeout_s
         terminal_deadline: float | None = None
+        loading_deadline: float | None = None
         while True:
             frames = self.session.stage_frames()
             snapshot = self._look()
             screen = self.session.screen()
+            scene = self.session.scene()
+            context = (
+                f"scene={scene}, screen={screen.kind}, frames={frames}, "
+                f"snapshot={'ready' if snapshot is not None else 'missing'}"
+            )
+            if scene is Scene.MENU:
+                raise NotInStage(
+                    f"the game left the stage while resuming ({context})"
+                )
             if screen.kind is ScreenKind.PAUSE_CONFIRM:
                 raise NotInStage(
-                    "the pause menu opened its Retry confirmation while resuming"
+                    "the pause menu opened its Retry confirmation while resuming "
+                    f"({context})"
                 )
-            if screen.kind is ScreenKind.PAUSE_MENU:
-                pass
-            elif snapshot is not None and snapshot.game_over:
-                return frames, snapshot
-            elif screen.kind is ScreenKind.STAGE:
-                if terminal_deadline is None:
-                    terminal_deadline = (
-                        time.monotonic() + self.transition_timeout_s
-                    )
-            elif (
-                screen.kind is ScreenKind.UNKNOWN
-                and terminal_deadline is None
-                and snapshot is not None
-                and frames != self._stage_frames
-            ):
-                return frames, snapshot
-            if self.session.scene() is not Scene.STAGE:
-                raise NotInStage("the game left the stage while resuming")
+            if screen.kind is ScreenKind.STAGE and terminal_deadline is None:
+                terminal_deadline = time.monotonic() + self.transition_timeout_s
+            if scene is Scene.STAGE:
+                if screen.kind is ScreenKind.PAUSE_MENU:
+                    pass
+                elif snapshot is not None and snapshot.game_over:
+                    return frames, snapshot
+                elif (
+                    screen.kind is ScreenKind.UNKNOWN
+                    and terminal_deadline is None
+                    and snapshot is not None
+                    and frames != self._stage_frames
+                ):
+                    return frames, snapshot
             now = time.monotonic()
+            if (
+                loading_deadline is None
+                and screen.kind is not ScreenKind.PAUSE_MENU
+                and (scene is Scene.UNKNOWN or snapshot is None)
+            ):
+                loading_deadline = now + self.transition_timeout_s
             if terminal_deadline is not None and now >= terminal_deadline:
                 raise NotInStage(
                     "the game-over snapshot did not become ready while leaving "
                     "the pause menu within "
-                    f"{self.transition_timeout_s:g} s"
+                    f"{self.transition_timeout_s:g} s ({context})"
                 )
-            if terminal_deadline is None and now >= deadline:
+            if loading_deadline is not None and now >= loading_deadline:
                 raise NotInStage(
-                    f"the stage did not resume within {self.frame_timeout_s:g} s"
+                    "the next stage did not finish loading while resuming within "
+                    f"{self.transition_timeout_s:g} s ({context})"
+                )
+            if (
+                terminal_deadline is None
+                and loading_deadline is None
+                and now >= deadline
+            ):
+                raise NotInStage(
+                    f"the stage did not resume within {self.frame_timeout_s:g} s "
+                    f"({context})"
                 )
             time.sleep(self.poll_seconds)
 

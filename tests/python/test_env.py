@@ -5,6 +5,7 @@ from auto_th10 import (
     EVAL_PRESET,
     TRAIN_PRESET,
     Action,
+    GameplayNotActive,
     NotInStage,
     OnDeath,
     Scene,
@@ -12,6 +13,7 @@ from auto_th10 import (
     ScreenState,
     SessionClosedError,
     Settings,
+    Snapshot,
 )
 from auto_th10 import restart as restart_module
 from auto_th10 import env as env_module
@@ -513,6 +515,54 @@ class StepTests(unittest.TestCase):
             env.step(Action.NONE)
 
 
+class _LoadingResumeSession(FakeSession):
+    """Start scripted loading reads only after the verified resume tap."""
+
+    def __init__(
+        self,
+        polls: tuple[tuple[Scene, Snapshot | None, ScreenState], ...],
+    ) -> None:
+        super().__init__()
+        self._resume_polls = polls
+        self._resume_poll: tuple[Scene, Snapshot | None, ScreenState] | None = None
+        self._resume_started = False
+        self.resume_poll_reads = 0
+
+    def _apply(self, action: object) -> None:
+        was_paused = self.paused
+        super()._apply(action)
+        if action == Action.SHOOT and was_paused and not self.paused:
+            self._resume_started = True
+
+    def stage_frames(self) -> int:
+        if self._resume_started:
+            index = min(self.resume_poll_reads, len(self._resume_polls) - 1)
+            self._resume_poll = self._resume_polls[index]
+            screen = self._resume_poll[2]
+            self.screen_kind = screen.kind
+            self.screen_cursor = screen.cursor
+            self.paused = screen.kind in (
+                ScreenKind.PAUSE_MENU, ScreenKind.PAUSE_CONFIRM,
+            )
+            if self.resume_poll_reads == 0:
+                self._frame_value = 40
+            self.resume_poll_reads += 1
+        return super().stage_frames()
+
+    def scene(self) -> Scene:
+        if self._resume_poll is not None:
+            return self._resume_poll[0]
+        return super().scene()
+
+    def snapshot(self) -> Snapshot:
+        if self._resume_poll is None:
+            return super().snapshot()
+        snapshot = self._resume_poll[1]
+        if snapshot is None:
+            raise GameplayNotActive("the next stage has not loaded")
+        return snapshot
+
+
 class PauseTests(NoWaiting, unittest.TestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -863,6 +913,164 @@ class PauseTests(NoWaiting, unittest.TestCase):
         self.assertTrue(observation.snapshot.game_over)
         self.assertFalse(session.paused)
         self.assertEqual(session.resume_screen_reads, 2)
+
+    def test_resume_waits_for_loading_beyond_the_short_timeout(self) -> None:
+        live = make_snapshot(score=20)
+        terminal = make_snapshot(score=30, lives=-1, game_over=True)
+        screen = ScreenState(kind=ScreenKind.UNKNOWN, cursor=0)
+        for first_scene, first_snapshot, final_snapshot in (
+            (Scene.UNKNOWN, None, live),
+            (Scene.STAGE, None, live),
+            (Scene.UNKNOWN, live, live),
+            (Scene.UNKNOWN, terminal, terminal),
+        ):
+            with self.subTest(scene=first_scene, snapshot=first_snapshot):
+                session = _LoadingResumeSession((
+                    (first_scene, first_snapshot, screen),
+                    (Scene.UNKNOWN, final_snapshot, screen),
+                    (Scene.STAGE, final_snapshot, screen),
+                ))
+                env = make_environment(
+                    session, frame_timeout_s=2.0, transition_timeout_s=10.0,
+                )
+                env.reset()
+                env.pause()
+                frames_before = env.frames
+                inputs_before = len(session.inputs)
+
+                with mock.patch.object(
+                    env_module.time, "monotonic", side_effect=(0.0, 3.0, 4.0),
+                ):
+                    observation = env.resume()
+
+                self.assertEqual(observation.snapshot, final_snapshot)
+                self.assertEqual(session.resume_poll_reads, 3)
+                self.assertEqual(env.frames, frames_before + 43)
+                self.assertEqual(
+                    session.inputs[inputs_before:], [Action.SHOOT, Action.NONE],
+                )
+
+    def test_resume_loading_deadline_does_not_restart_when_scene_changes(self) -> None:
+        live = make_snapshot()
+        screen = ScreenState(kind=ScreenKind.UNKNOWN, cursor=0)
+        session = _LoadingResumeSession((
+            (Scene.UNKNOWN, live, screen),
+            (Scene.STAGE, None, screen),
+            (Scene.UNKNOWN, live, screen),
+        ))
+        env = make_environment(
+            session, frame_timeout_s=2.0, transition_timeout_s=10.0,
+        )
+        env.reset()
+        env.pause()
+        inputs_before = len(session.inputs)
+
+        with mock.patch.object(
+            env_module.time, "monotonic", side_effect=(0.0, 1.0, 5.0, 11.0),
+        ):
+            with self.assertRaisesRegex(
+                NotInStage, "next stage did not finish loading",
+            ) as raised:
+                env.resume()
+
+        self.assertIn(f"scene={Scene.UNKNOWN}", str(raised.exception))
+        self.assertEqual(session.resume_poll_reads, 3)
+        self.assertEqual(session.inputs[inputs_before:].count(Action.SHOOT), 1)
+        self.assertEqual(session.inputs[-1], Action.NONE)
+        with self.assertRaisesRegex(NotInStage, "call reset"):
+            env.step(Action.NONE)
+
+    def test_resume_refuses_a_menu_even_with_a_stale_ready_snapshot(self) -> None:
+        screen = ScreenState(kind=ScreenKind.UNKNOWN, cursor=0)
+        for snapshot in (make_snapshot(), make_snapshot(game_over=True)):
+            with self.subTest(game_over=snapshot.game_over):
+                session = _LoadingResumeSession((
+                    (Scene.UNKNOWN, None, screen),
+                    (Scene.MENU, snapshot, screen),
+                ))
+                env = make_environment(session)
+                env.reset()
+                env.pause()
+                inputs_before = len(session.inputs)
+
+                with mock.patch.object(
+                    env_module.time, "monotonic", side_effect=(0.0, 1.0),
+                ):
+                    with self.assertRaisesRegex(
+                        NotInStage, "left the stage while resuming",
+                    ) as raised:
+                        env.resume()
+
+                self.assertIn(f"scene={Scene.MENU}", str(raised.exception))
+                self.assertEqual(session.resume_poll_reads, 2)
+                self.assertEqual(
+                    session.inputs[inputs_before:].count(Action.SHOOT), 1,
+                )
+                self.assertEqual(session.inputs[-1], Action.NONE)
+                with self.assertRaisesRegex(NotInStage, "call reset"):
+                    env.step(Action.NONE)
+
+    def test_resume_loading_still_refuses_a_retry_confirmation(self) -> None:
+        terminal = make_snapshot(game_over=True)
+        for cursor in (0, 1):
+            with self.subTest(cursor=cursor):
+                session = _LoadingResumeSession((
+                    (Scene.UNKNOWN, None, ScreenState(
+                        kind=ScreenKind.UNKNOWN, cursor=0,
+                    )),
+                    (Scene.STAGE, terminal, ScreenState(
+                        kind=ScreenKind.PAUSE_CONFIRM, cursor=cursor,
+                    )),
+                ))
+                env = make_environment(session)
+                env.reset()
+                env.pause()
+                inputs_before = len(session.inputs)
+
+                with mock.patch.object(
+                    env_module.time, "monotonic", side_effect=(0.0, 1.0),
+                ):
+                    with self.assertRaisesRegex(NotInStage, "Retry confirmation"):
+                        env.resume()
+
+                self.assertEqual(session.resume_poll_reads, 2)
+                self.assertEqual(
+                    session.inputs[inputs_before:].count(Action.SHOOT), 1,
+                )
+                self.assertEqual(session.inputs[-1], Action.NONE)
+
+    def test_run_over_after_loading_still_waits_for_the_terminal_snapshot(self) -> None:
+        live = make_snapshot(score=20)
+        terminal = make_snapshot(score=30, lives=-1, game_over=True)
+        normal = ScreenState(kind=ScreenKind.UNKNOWN, cursor=0)
+        for run_over_scene in (Scene.STAGE, Scene.UNKNOWN):
+            with self.subTest(run_over_scene=run_over_scene):
+                session = _LoadingResumeSession((
+                    (Scene.UNKNOWN, None, normal),
+                    (run_over_scene, live, ScreenState(
+                        kind=ScreenKind.STAGE, cursor=0,
+                    )),
+                    (Scene.STAGE, live, normal),
+                    (Scene.STAGE, terminal, normal),
+                ))
+                env = make_environment(
+                    session, frame_timeout_s=2.0, transition_timeout_s=10.0,
+                )
+                env.reset()
+                env.pause()
+                inputs_before = len(session.inputs)
+
+                with mock.patch.object(
+                    env_module.time, "monotonic",
+                    side_effect=(0.0, 1.0, 2.0, 3.0, 4.0),
+                ):
+                    observation = env.resume()
+
+                self.assertTrue(observation.snapshot.game_over)
+                self.assertEqual(session.resume_poll_reads, 4)
+                self.assertEqual(
+                    session.inputs[inputs_before:], [Action.SHOOT, Action.NONE],
+                )
 
     def test_resume_refuses_a_pause_whose_saved_clock_has_moved(self) -> None:
         session = FakeSession()
