@@ -14,9 +14,10 @@ top of them differs, and `EvasivePolicy` says how.
 """
 
 import math
+from collections import Counter
 from collections.abc import Sequence
 
-from auto_th10 import Action, EnemyLaser, Point, Rect, Snapshot
+from auto_th10 import Action, EnemyBullet, EnemyLaser, Point, Rect, Snapshot
 
 Box = tuple[float, float, float, float, float, float]
 """One hazard as the search walks it: centre x and y, half width, half height,
@@ -172,6 +173,78 @@ def laser_box(laser: EnemyLaser) -> Box:
     return box((left + right) / 2.0, (top + bottom) / 2.0, (right - left) / 2.0, (bottom - top) / 2.0)
 
 
+def ring_target(snapshot: Snapshot, horizon: int) -> Point | None:
+    """Stream around a central shooter while rigid rings are in flight.
+
+    A translating ring shares one velocity, unlike a radial burst. Look for
+    a populated circumference around the group's centroid, allowing multiple
+    concentric rings. Partial or mixed groups can fail closed to normal play.
+    """
+    if len(snapshot.enemies) != 1 or snapshot.enemy_lasers or len(snapshot.enemy_bullets) < 24:
+        return None
+    enemy = snapshot.enemies[0]
+    room = min(PLAYER_X_LIMIT - abs(enemy.x), enemy.y - PLAYER_TOP, PLAYER_BOTTOM - enemy.y)
+    if room < 140.0:
+        return None
+    groups: dict[tuple[float, float], list[EnemyBullet]] = {}
+    for bullet in snapshot.enemy_bullets:
+        if bullet.dx * bullet.dx + bullet.dy * bullet.dy >= 0.01:
+            groups.setdefault((round(bullet.dx, 2), round(bullet.dy, 2)), []).append(bullet)
+    for group in groups.values():
+        if len(group) < 24:
+            continue
+        cx = sum(b.x for b in group) / len(group)
+        cy = sum(b.y for b in group) / len(group)
+        radii = [math.hypot(b.x - cx, b.y - cy) for b in group]
+        radius, count = Counter(round(r) for r in radii).most_common(1)[0]
+        if radius < 32 or count < 24:
+            continue
+        sectors = {
+            int((math.atan2(b.y - cy, b.x - cx) % math.tau) * 8 / math.tau)
+            for b, r in zip(group, radii) if abs(r - radius) <= 1.0
+        }
+        if len(sectors) == 8:
+            # Keep turning in one direction instead of reversing over the
+            # previous volley. Leave enough room for a sidestep at the wall.
+            orbit = room - FOCUS_SPEED * horizon
+            if orbit <= radius:
+                continue
+            angle = math.atan2(snapshot.player.y - enemy.y, snapshot.player.x - enemy.x)
+            angle += FOCUS_SPEED * horizon / orbit
+            return Point(enemy.x + orbit * math.cos(angle), enemy.y + orbit * math.sin(angle))
+    return None
+
+
+def ring_forecast(
+    player: Point, boxes: Sequence[Box], horizon: int, margin: float
+) -> tuple[Box, ...]:
+    """Sample the next wave beyond the hard collision horizon for scoring only.
+
+    Do not reuse the walk's reach filter: even an arc beyond it may arrive
+    while the player is choosing the next direction. Freeze each sample,
+    padding it by the distance a focused player can move in one walk.
+    """
+    buffer = FOCUS_SPEED * horizon + margin
+    reach = NORMAL_SPEED * horizon
+    samples = []
+    for frame in (horizon + 6, horizon + 12, horizon + 18):
+        for x, y, w, h, dx, dy in boxes:
+            px, py = x + frame * dx, y + frame * dy
+            if abs(px - player.x) <= reach + w + buffer and abs(py - player.y) <= reach + h + buffer:
+                samples.append(box(px, py, w + buffer, h + buffer))
+    return tuple(samples)
+
+
+def ring_clearance(x: float, y: float, forecast: Sequence[Box]) -> float:
+    """Charge for the deepest overlap, not the number of bullets in an arc."""
+    depth = 0.0
+    for px, py, w, h, _, _ in forecast:
+        overlap_x = w - abs(px - x)
+        if overlap_x > depth:
+            depth = max(depth, min(overlap_x, h - abs(py - y)))
+    return -2.0 * depth
+
+
 def _reaches(x: float, y: float, hazard: Box, radius: float) -> bool:
     return (hazard[0] - x) ** 2 + (hazard[1] - y) ** 2 <= radius * radius
 
@@ -182,6 +255,7 @@ def boxes_from(
     lead: float = BULLET_LEAD,
     radius: float = SCAN_RADIUS,
     limit: int | None = MAX_HAZARDS,
+    include_lasers: bool = True,
 ) -> tuple[Box, ...]:
     """Everything on screen that can end the run, nearest first.
 
@@ -190,8 +264,8 @@ def boxes_from(
     `laser_box`. `radius` and `limit` thin out the bullets and the enemies: a
     move is only safe if nothing reaches it, and nothing that far away can. A
     laser is exempt from both, because its box is long and thin - where its
-    centre is says nothing about whether it covers the player - and there are
-    never many of them.
+    centre is says nothing about whether it covers the player. Callers
+    testing oriented segments separately can omit the coarse envelopes.
     """
     x, y = snapshot.player.x, snapshot.player.y
     near = []
@@ -212,7 +286,45 @@ def boxes_from(
     near.sort(key=lambda hazard: (hazard[0] - x) ** 2 + (hazard[1] - y) ** 2)
     if limit is not None:
         near = near[:limit]
-    return tuple(near) + tuple(laser_box(laser) for laser in snapshot.enemy_lasers)
+    if include_lasers:
+        near.extend(laser_box(laser) for laser in snapshot.enemy_lasers)
+    return tuple(near)
+
+
+# Origin, unit axis, length, half width and signed speed along the axis.
+Beam = tuple[float, float, float, float, float, float, float]
+
+
+def laser_paths(
+    snapshot: Snapshot, previous: Sequence[EnemyLaser], elapsed: int, horizon: int, margin: float
+) -> tuple[Beam, ...]:
+    """Track unambiguous translating segments; rotating or new beams stay static."""
+    old = {laser.radian: laser for laser in previous}
+    prior_counts = Counter(laser.radian for laser in previous)
+    counts = Counter(laser.radian for laser in snapshot.enemy_lasers)
+    paths = []
+    reach = NORMAL_SPEED * horizon + margin
+    for laser in snapshot.enemy_lasers:
+        ux, uy = math.cos(laser.radian), math.sin(laser.radian)
+        x, y = laser.x, laser.y
+        width = laser.width / 4.0
+        rx, ry = snapshot.player.x - x, snapshot.player.y - y
+        if abs(rx * uy - ry * ux) > reach + width:
+            continue
+        speed = 0.0
+        unique = counts[laser.radian] == prior_counts[laser.radian] == 1
+        prior = old.get(laser.radian) if unique else None
+        if elapsed and prior and prior.width == laser.width and prior.height == laser.height:
+            dx, dy = x - prior.x, y - prior.y
+            # Ignore respawns and sideways shifts. Extra volleys measured
+            # about six pixels per frame along the beam in successive reads.
+            if abs(dx * uy - dy * ux) < 0.1 and math.hypot(dx, dy) <= 12 * elapsed:
+                speed = (dx * ux + dy * uy) / elapsed
+        along = rx * ux + ry * uy
+        travel = speed * horizon
+        if min(0.0, travel) - reach <= along <= laser.height + max(0.0, travel) + reach:
+            paths.append((x, y, ux, uy, laser.height, width, speed))
+    return tuple(paths)
 
 
 def survival(
@@ -224,6 +336,8 @@ def survival(
     *,
     horizon: int,
     margin: float = COLLISION_MARGIN,
+    beams: Sequence[Beam] = (),
+    elapsed: int = 0,
 ) -> tuple[int, float, float]:
     """Holds one key for `horizon` frames and reports how it goes.
 
@@ -253,6 +367,12 @@ def survival(
                 and abs(y - (hazard_y + dy * frame)) <= half_height + margin
             ):
                 return frame, x, y
+        for bx, by, ux, uy, length, width, speed in beams:
+            rx, ry = x - bx, y - by
+            if abs(rx * uy - ry * ux) <= width + margin:
+                along = rx * ux + ry * uy - speed * (frame + elapsed)
+                if -margin <= along <= length + margin:
+                    return frame, x, y
     return horizon + 1, x, y
 
 
@@ -322,20 +442,23 @@ def attack_value(x: float, y: float, boxes: Sequence[Box]) -> float:
     return worst
 
 
-def resource_value(x: float, y: float, resources: Sequence[Point]) -> float:
-    """How close the nearest resource point is (0 to 1).
+def resource_value(
+    x: float, y: float, resources: Sequence[Point], *, urgency: float = 0.0
+) -> float:
+    """Add a local pickup incentive to the reference's broad resource pull.
 
-    GameManager.cpp's `getPowerValue`, with a fixed range: collecting points is
-    what raises power, and power is what kills things, so the pull is stronger
-    than any of the other terms. The reference raises it further while it is
-    invulnerable to hoover up after a bomb; there is no invulnerability flag in
-    the snapshot to read, so the careful weight is the only one used.
+    Squared distance barely rewards the last few pixels of an approach. A
+    linear bonus keeps those steps competitive with aiming, but only nearby:
+    the snapshot cannot distinguish power drops from other items.
     """
     if not resources:
         return 0.0
     nearest = min((resource.x - x) ** 2 + (resource.y - y) ** 2 for resource in resources)
     nearest = min(nearest, RESOURCE_RANGE_SQR)
-    return (RESOURCE_RANGE_SQR - nearest) / RESOURCE_RANGE_SQR
+    value = (RESOURCE_RANGE_SQR - nearest) / RESOURCE_RANGE_SQR
+    if urgency > 0.0:
+        value += 0.5 * urgency * max(0.0, 1.0 - math.sqrt(nearest) / 144.0)
+    return value
 
 
 def threat_value(x: float, y: float, enemies: Sequence[Rect]) -> float:

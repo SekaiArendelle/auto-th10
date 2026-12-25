@@ -1,7 +1,10 @@
+import math
 import unittest
+from dataclasses import replace
 
 from auto_th10 import Action, Point
 from fakes import make_bullet, make_enemy, make_laser, make_snapshot, observe
+from training import dodging
 from training.policy import POLICIES, EvasivePolicy, FixedPolicy, RandomPolicy
 
 
@@ -232,6 +235,38 @@ class EvasivePolicyTests(unittest.TestCase):
             expected = Action.RIGHT if frame < 2 else Action.FOCUS
             self.assertEqual(action, expected | Action.SHOOT)
 
+    def test_powerless_corner_escape_can_graze_the_safety_buffer(self) -> None:
+        # Reduced from an Extra ending. At the usual margin, walking into
+        # the left wall lasts longest. A tighter walk can slip to the right.
+        bullets = tuple(
+            make_bullet(x, y, size=4.0, dx=-1.09, dy=1.18)
+            for x, y in ((-179.83, 421.59), (-173.80, 422.35), (-167.71, 422.32), (-161.69, 421.49))
+        ) + (make_bullet(-145.63, 421.77, size=4.0, dx=-1.02, dy=1.24),)
+        for power, direction in ((0, Action.RIGHT), (20, Action.LEFT)):
+            snapshot = make_snapshot(player=(-179.2, 428.82), power=power, enemy_bullets=bullets)
+            action, alternatives = self.policy.recommend_with_alternatives(observe(snapshot))
+            self.assertEqual(action, direction | Action.DOWN | Action.SHOOT)
+            self.assertIn(action, alternatives)
+
+        for hazards in (dict(enemies=(make_enemy(-179.2, 330.0),)),
+                        dict(enemy_lasers=(make_laser(0.0, 100.0),))):
+            snapshot = make_snapshot(player=(-179.2, 428.82), enemy_bullets=bullets, **hazards)
+            self.assertIn(Action.LEFT, self.policy.recommend(observe(snapshot)))
+
+        # Replan through this five-bullet gap, not the entire original wave.
+        x, y = -179.2, 428.82
+        steps = {key: (dx, dy) for key, dx, dy in dodging.moves()}
+        for frame in range(12):
+            snapshot = make_snapshot(player=(x, y), enemy_bullets=bullets)
+            action = self.policy.decide(observe(snapshot))
+            dx, dy = steps[action & ~Action.SHOOT]
+            hit, x, y = dodging.survival(
+                x, y, dx, dy, dodging.boxes_from(snapshot), horizon=1, margin=2.0,
+            )
+            self.assertEqual(hit, 2, frame)
+            bullets = tuple(replace(b, x=b.x + b.dx, y=b.y + b.dy) for b in bullets)
+        self.assertLess(y, min(b.y for b in bullets) - 4.0)
+
     def test_ignores_a_bullet_that_cannot_arrive_in_time(self) -> None:
         action = self.decide(enemy_bullets=(make_bullet(0.0, 100.0),))
 
@@ -243,6 +278,12 @@ class EvasivePolicyTests(unittest.TestCase):
         action = self.decide(enemy_bullets=(make_bullet(0.0, 380.0, dx=0.0, dy=2.0),))
 
         self.assertTrue(action & (Action.LEFT | Action.RIGHT | Action.UP | Action.DOWN))
+
+    def test_new_run_does_not_inherit_a_laser_velocity(self) -> None:
+        previous = make_snapshot(player=PLAYER, lives=0, enemy_lasers=(make_laser(-36.0, 400.0),))
+        restart = make_snapshot(player=PLAYER, lives=2, enemy_lasers=(make_laser(-30.0, 400.0),))
+        self.policy.decide(observe(previous))
+        self.assertEqual(self.policy.decide(observe(restart)), EvasivePolicy().decide(observe(restart)))
 
     def test_lasers_are_treated_as_hazards(self) -> None:
         action = self.decide(power=20, enemy_lasers=(make_laser(*PLAYER),))
@@ -259,6 +300,64 @@ class EvasivePolicyTests(unittest.TestCase):
 
         self.assertFalse(action & (Action.LEFT | Action.RIGHT))
         self.assertIn(Action.SHOOT, action)
+
+    def test_streams_around_translating_rings_but_not_radial_bursts(self) -> None:
+        ring = tuple(
+            make_bullet(48 * math.cos(angle), 224 + 48 * math.sin(angle), dy=1.5)
+            for angle in (math.tau * i / 48 for i in range(48))
+        )
+        field = make_snapshot(player=PLAYER, enemies=(make_enemy(0.0, 224.0),), enemy_bullets=ring)
+        baseline = self.policy.recommend(observe(field))
+        self.assertEqual(baseline, Action.LEFT | Action.UP | Action.FOCUS | Action.SHOOT)
+        # Aimed at the usual endpoint, but it won't arrive until frame 30.
+        incoming = make_bullet(-24.0, 310.0, dy=3.0)
+        threatened = replace(field, enemy_bullets=ring + (incoming,))
+        action = self.policy.recommend(observe(threatened))
+        self.assertEqual(action, Action.LEFT | Action.SHOOT)
+        distant = make_bullet(-17.0, 202.0, dy=6.0)
+        outside = replace(field, enemy_bullets=ring + (distant,))
+        self.assertEqual(self.policy.recommend(observe(outside)), action)
+        self.assertNotIn(Action.BOMB, action)
+        partial = replace(field, enemy_bullets=ring[:32])
+        self.assertIsNone(dodging.ring_target(partial, 12))
+        side = replace(field, player=Point(-160.0, 224.0))
+        self.assertIn(Action.UP, self.policy.recommend(observe(side)))
+        burst = tuple(replace(b, dx=b.x / 32, dy=(b.y - 224) / 32) for b in ring)
+        self.assertIsNone(dodging.ring_target(replace(field, enemy_bullets=burst), 12))
+        line = tuple(make_bullet(0.0, 180.0 + i, dy=1.5) for i in range(48))
+        self.assertIsNone(dodging.ring_target(replace(field, enemy_bullets=line), 12))
+
+        wall = tuple(make_bullet(-12.0, y, dy=0.0) for y in range(340, 450, 4))
+        blocked = replace(field, enemy_bullets=ring + wall)
+        self.assertNotIn(Action.LEFT, self.policy.recommend(observe(blocked)))
+
+    def test_low_power_favours_nearby_drops_over_aim(self) -> None:
+        enemy = make_enemy(100.0, 100.0)
+        for power in (0, 19, 20, 22, 39, 40, 100):
+            with self.subTest(power=power):
+                action = self.decide(
+                    power=power, enemies=(enemy,), enemy_bullets=(make_bullet(100.0, 120.0),),
+                    resources=(Point(-80.0, 400.0),),
+                )
+                self.assertIn(Action.LEFT if power < 40 else Action.RIGHT, action)
+                self.assertIn(Action.SHOOT, action)
+
+    def test_pickup_bonus_doubles_without_a_bomb_and_stays_local(self) -> None:
+        def value(power: int, distance: float) -> float:
+            snapshot = make_snapshot(power=power, resources=(Point(distance, 400.0),))
+            return self.policy._value(*PLAYER, snapshot, ())
+
+        baseline = value(40, 72.0)
+        bonus = value(20, 72.0) - baseline
+        self.assertGreater(bonus, 0.0)
+        self.assertAlmostEqual(value(19, 72.0) - baseline, 2 * bonus)
+        self.assertGreater(value(0, 143.0), value(40, 143.0))
+        self.assertEqual(value(0, 144.0), value(40, 144.0))
+
+    def test_low_power_does_not_chase_a_drop_through_a_wall(self) -> None:
+        wall = tuple(make_bullet(-12.0, y) for y in range(340, 450, 4))
+        action = self.decide(power=2, enemy_bullets=wall, resources=(Point(-80.0, 400.0),))
+        self.assertNotIn(Action.LEFT, action)
 
     def test_moves_towards_a_resource_point(self) -> None:
         action = self.decide(resources=(Point(150.0, 300.0),))

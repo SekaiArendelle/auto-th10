@@ -10,11 +10,12 @@ instead of reacting to the nearest bullet, and the arithmetic it does that with
 lives in `dodging.py`, next to the reference each number came from.
 """
 
+import math
 import random
 from collections.abc import Callable, Sequence
 from typing import Protocol
 
-from auto_th10 import Action, Observation, Snapshot
+from auto_th10 import Action, EnemyLaser, Observation, Point, Snapshot
 
 from . import dodging
 from .shooting import shoot_action
@@ -149,6 +150,9 @@ class EvasivePolicy:
         self._cooldown = 0
         self._lives = 0
         self._decisions = 0
+        self._previous: tuple[EnemyLaser, ...] = ()
+        self._pending: tuple[EnemyLaser, ...] = ()
+        self._elapsed = 0
 
     def decide(self, observation: Observation) -> Action:
         """Recommend and commit the action this policy will execute."""
@@ -174,13 +178,76 @@ class EvasivePolicy:
         snapshot = observation.snapshot
         self._forget_an_old_cooldown(snapshot)
         decision = self._decisions + 1
-        x, y = snapshot.player.x, snapshot.player.y
+        target = dodging.ring_target(snapshot, self.horizon)
         boxes = dodging.boxes_from(
             snapshot,
             lead=self.bullet_lead,
-            radius=self.scan_radius,
-            limit=self.max_hazards,
+            # Ring forecasts can see fast bullets beyond the ordinary scan.
+            radius=self.scan_radius if target is None else math.inf,
+            limit=self.max_hazards if target is None else None,
+            include_lasers=False,
         )
+        forecast = ()
+        if target is not None:
+            forecast = dodging.ring_forecast(snapshot.player, boxes, self.horizon, self.margin)
+            # The nearest bullets can all belong to one arc. Keep every arc
+            # within reach of either the player or the moving bullets.
+            reach = dodging.NORMAL_SPEED * self.horizon + self.margin
+            boxes = tuple(
+                box for box in boxes
+                if abs(box[0] - snapshot.player.x) <= reach + box[2] + abs(box[4]) * self.horizon
+                and abs(box[1] - snapshot.player.y) <= reach + box[3] + abs(box[5]) * self.horizon
+            )
+        self._pending = snapshot.enemy_lasers
+        frames, action, alternatives = self._escape(snapshot, boxes, self.margin, target, forecast)
+        # With no power left, a route that grazes the safety buffer is
+        # preferable to being pinned against a wall. Never suppress a bomb
+        # or relax a margin the caller already set tighter than this.
+        # Only thin the buffer for bullet-only walks. Enemies outside
+        # the scan radius are omitted by boxes_from; lasers never are.
+        if (
+            frames <= self.horizon
+            and snapshot.power < BOMB_POWER_COST
+            and self.margin > 2.0
+            and not snapshot.enemy_lasers
+            and not any(
+                (enemy.x - snapshot.player.x) ** 2 + (enemy.y - snapshot.player.y) ** 2
+                <= self.scan_radius ** 2
+                for enemy in snapshot.enemies
+            )
+        ):
+            tighter = self._escape(snapshot, boxes, 2.0, target, forecast)
+            if tighter[0] > frames:
+                frames, action, alternatives = tighter
+
+        common = shoot_action(snapshot, decision)
+        if (
+            frames <= self.bomb_frames
+            and self._cooldown == 0
+            and snapshot.power >= BOMB_POWER_COST
+        ):
+            common |= Action.BOMB
+        return (
+            action | common,
+            tuple(key | common for key in alternatives),
+        )
+
+    def _escape(
+        self, snapshot: Snapshot, boxes: Sequence[dodging.Box], margin: float,
+        target: Point | None, forecast: Sequence[dodging.Box],
+    ) -> tuple[int, Action, tuple[Action, ...]]:
+        """Rank movement independently of shooting and bomb availability."""
+        x, y = snapshot.player.x, snapshot.player.y
+        beams = ()
+        if snapshot.enemy_lasers:
+            beams = dodging.laser_paths(snapshot, self._previous, self._elapsed, self.horizon, margin)
+
+        def score(end_x: float, end_y: float) -> float:
+            if target is not None:
+                distance = math.hypot(target.x - end_x, target.y - end_y)
+                return dodging.ring_clearance(end_x, end_y, forecast) - distance
+            return self._value(end_x, end_y, snapshot, boxes)
+
         ranked = []
         for action, step_x, step_y in self._moves:
             frames, end_x, end_y = dodging.survival(
@@ -190,9 +257,15 @@ class EvasivePolicy:
                 step_y,
                 boxes,
                 horizon=self.horizon,
-                margin=self.margin,
+                margin=margin,
+                beams=beams,
             )
-            value = self._value(end_x, end_y, snapshot, boxes)
+            # A failed walk cannot win against a survivor. Keep its ordinary
+            # tangent tie-break without evaluating distant arcs.
+            if frames <= self.horizon and target is not None:
+                value = -math.hypot(target.x - end_x, target.y - end_y)
+            else:
+                value = score(end_x, end_y)
             ranked.append((frames, value, bool(action & Action.FOCUS), action))
 
         # While any move survives the whole walk, the surviving ones are the
@@ -218,10 +291,10 @@ class EvasivePolicy:
                 _, stop_x, stop_y = dodging.survival(x, y, vx, vy, (), horizon=brake)
                 hit, _, _ = dodging.survival(
                     stop_x, stop_y, 0.0, 0.0, later,
-                    horizon=remaining, margin=self.margin,
+                    horizon=remaining, margin=margin, beams=beams, elapsed=brake,
                 )
                 if hit > remaining:
-                    value = self._value(stop_x, stop_y, snapshot, boxes)
+                    value = score(stop_x, stop_y)
                     survivors.append((self.horizon + 1, value, focused, key))
         if survivors:
             frames, _, _, action = max(survivors, key=lambda move: (move[1], move[2]))
@@ -229,18 +302,7 @@ class EvasivePolicy:
         else:
             frames, _, _, action = max(ranked, key=lambda move: move[:3])
             acceptable = [move for move in ranked if move[0] == frames]
-
-        common = shoot_action(snapshot, decision)
-        if (
-            frames <= self.bomb_frames
-            and self._cooldown == 0
-            and snapshot.power >= BOMB_POWER_COST
-        ):
-            common |= Action.BOMB
-        return (
-            action | common,
-            tuple(candidate[3] | common for candidate in acceptable),
-        )
+        return frames, action, tuple(candidate[3] for candidate in acceptable)
 
     def commit(self, action: Action | int, *, frames: int = 1) -> None:
         """Advance decision state using the action that was actually executed."""
@@ -249,6 +311,8 @@ class EvasivePolicy:
         if frames < 0:
             raise ValueError("frames must not be negative")
         native = Action(action)
+        self._previous, self._pending = self._pending, ()
+        self._elapsed = frames
         self._decisions += 1
         if native & Action.BOMB:
             elapsed_after_bomb = max(0, frames - 1)
@@ -264,6 +328,7 @@ class EvasivePolicy:
             raise TypeError("frames must be an integer")
         if frames < 0:
             raise ValueError("frames must not be negative")
+        self._elapsed += frames
         self._cooldown = max(0, self._cooldown - frames)
 
     def _forget_an_old_cooldown(self, snapshot: Snapshot) -> None:
@@ -279,6 +344,8 @@ class EvasivePolicy:
         """
         if snapshot.lives > self._lives:
             self._cooldown = 0
+            self._previous = ()
+            self._elapsed = 0
         self._lives = snapshot.lives
 
     def _value(self, x: float, y: float, snapshot: Snapshot, boxes: Sequence[dodging.Box]) -> float:
@@ -287,10 +354,13 @@ class EvasivePolicy:
         `boxes` is the hazard set the walk used, so a move is never ranked by a
         bullet it was not asked to survive.
         """
+        # Below two bombs, recovering a nearby drop can matter more than aim.
+        reserves = snapshot.power // BOMB_POWER_COST
+        urgency = max(0, 2 - reserves) / 2
         return (
             self.position_weight * dodging.position_value(x, y)
             + self.aim_weight * dodging.aim_value(x, snapshot.enemies)
-            + self.resource_weight * dodging.resource_value(x, y, snapshot.resources)
+            + self.resource_weight * dodging.resource_value(x, y, snapshot.resources, urgency=urgency)
             + self.threat_weight * dodging.threat_value(x, y, snapshot.enemies)
             + self.incoming_weight * dodging.attack_value(x, y, boxes)
         )

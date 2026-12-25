@@ -173,10 +173,27 @@ future past the bullets, lasers and enemies in the snapshot, and drops the ones
 that are hit. The survivors are ranked by a value function: low on the field and
 centred is safe, lined up under an enemy is where the shots land, near a resource
 point is worth the risk, and standing in the path of a bullet that is on its way
-costs. If no straight move survives, the policy tries braking after four,
-three, two or one frame to fit into narrow gaps. Only if that fails does it rank by lasting the
-longest, and only when even that runs out within a few frames does it spend a
-bomb. The policy alternates the shoot key to advance dialogue only when there
+costs. Nearby items get an extra pull below two bombs of power, doubled below
+one bomb. Snapshots expose positions, not item types, so this bonus falls to
+zero 144 pixels from the candidate endpoint.
+
+Against a single central enemy, a full circle of bullets translating together
+(no lasers) switches the endpoint preference to a moving tangent around the
+shooter. The aim is to draw successive volleys away from the next opening.
+It uses only current positions and velocities, not a spell ID, recorded path
+or timer. The walk still rejects collisions and checks every reachable arc
+rather than just the nearest bullets inside the usual scan radius. To leave room
+for the next dodge, it penalizes endpoints near projected hazards 6, 12 and
+18 frames beyond the walk. These estimates cannot trigger a bomb. When the pattern
+disappears the usual aim and pickup preferences return.
+
+If no straight move survives, the policy tries braking after four,
+three, two or one frame to fit into narrow gaps. If all fail, it chooses the
+move that lasts longest and spends a bomb only when a hit is imminent. Below
+the power cost of a bomb, with no lasers or enemies in the hazard scan,
+it also tries a tighter two-pixel safety margin and
+switches only if that extends the predicted walk. This is a last-resort
+heuristic, not a measurement of the player's hitbox. The policy alternates the shoot key to advance dialogue only when there
 are no lasers, no bullet within 33 pixels of the player, and either no enemies
 or a single enemy with no bullets on screen. Fresh Z presses advance dialogue
 while holding Z does not.
@@ -207,7 +224,11 @@ starts moving the player around the whole stage.
 
 Live Easy snapshots support one velocity step per frame for most bullets.
 Movement clamps to the measured Reimu A limits (x ±184, y 32–432), not the
-reference scoring map. Laser geometry remains an assumption from the reference.
+reference scoring map. The scripted policy tests oriented laser segments instead
+of their axis-aligned envelopes. It estimates axial speed from successive
+observations with unique, unchanged angles and matching sizes, accounting for
+elapsed frames. Two Extra volleys moved about six pixels per frame. Unmatched
+beams stay static; the width and endpoints remain reference assumptions.
 
 ## Running the agent
 
@@ -415,7 +436,5 @@ complete training state, including the aggregate buffer and RNG state. The live
 game is external state and is not checkpointed: resume attaches to its current
 stage position and starts a new rollout boundary there.
 
-Open: tuning DAgger and PPO against a real stage. Nothing here has been tuned
-with the game in front of it, and `BULLET_LEAD` and the laser box are still
-guesses. A name of its own for a record worth keeping also remains outside the
+Open: tuning DAgger and PPO against a real stage. A name of its own for a record worth keeping also remains outside the
 scripted lifecycle.

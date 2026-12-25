@@ -62,6 +62,45 @@ class BoxesFromTests(unittest.TestCase):
         self.assertEqual(len(boxes), 2)
 
 
+class LaserPathTests(unittest.TestCase):
+    def test_diagonal_beam_does_not_fill_its_envelope(self) -> None:
+        laser = make_laser(0.0, 300.0, size=80.0, radian=math.pi / 4)
+        snapshot = make_snapshot(player=(50.0, 300.0), enemy_lasers=(laser,))
+        beams = dodging.laser_paths(snapshot, (), 0, 12, 4.5)
+        self.assertEqual(len(beams), 1)
+        for y, expected in ((300.0, 2), (350.0, 1)):
+            hit, _, _ = dodging.survival(50.0, y, 0.0, 0.0, (), horizon=1, beams=beams)
+            self.assertEqual(hit, expected)
+
+    def test_translation_uses_elapsed_frames_including_braking_prefix(self) -> None:
+        before = make_laser(-12.0, 400.0)
+        laser = make_laser(0.0, 400.0)
+        snapshot = make_snapshot(player=(30.0, 400.0), enemy_lasers=(laser,))
+        beams = dodging.laser_paths(snapshot, (before,), 2, 12, 4.5)
+        for elapsed in (0, 2):
+            hit, _, _ = dodging.survival(
+                30.0, 400.0, 0.0, 0.0, (), horizon=8, beams=beams, elapsed=elapsed,
+            )
+            self.assertEqual(hit + elapsed, 3)
+
+    def test_parallel_beams_do_not_hide_a_unique_moving_beam(self) -> None:
+        pair = (make_laser(0.0, 400.0, radian=1.0),) * 2
+        snapshot = make_snapshot(
+            player=(30.0, 400.0), enemy_lasers=pair + (make_laser(0.0, 400.0),),
+        )
+        history = pair + (make_laser(-6.0, 400.0),)
+        beams = dodging.laser_paths(snapshot, history, 1, 12, 4.5)
+        self.assertEqual([beam[-1] for beam in beams], [0.0, 0.0, 6.0])
+
+    def test_ambiguous_or_sideways_motion_is_not_extrapolated(self) -> None:
+        laser = make_laser(0.0, 400.0)
+        snapshot = make_snapshot(player=(30.0, 400.0), enemy_lasers=(laser,))
+        previous = make_laser(-6.0, 400.0)
+        for history in ((previous, previous), (make_laser(-6.0, 401.0),), ()):
+            beams = dodging.laser_paths(snapshot, history, 1, 12, 4.5)
+            self.assertEqual(beams[0][-1], 0.0)
+
+
 class LaserBoxTests(unittest.TestCase):
     def test_a_straight_laser_is_boxed_around_its_rotated_rectangle(self) -> None:
         laser = make_laser(0.0, 0.0, size=8.0, radian=0.0)

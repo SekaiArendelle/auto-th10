@@ -1,9 +1,10 @@
 import unittest
+from unittest.mock import patch
 
 from auto_th10 import Action, Th10Env
 from fakes import FakeSession, make_environment, make_snapshot
 from training.loop import run_episode, run_episodes
-from training.policy import FixedPolicy
+from training.policy import EvasivePolicy, FixedPolicy
 
 
 def build_env(*snapshots) -> Th10Env:
@@ -41,6 +42,15 @@ class RunEpisodeTests(unittest.TestCase):
         self.assertEqual(result.ending, "step_limit")
         self.assertEqual(result.steps, 2)
         self.assertEqual(env.session.inputs[-1], Action.NONE)
+
+    def test_commits_elapsed_frames_once_for_scripted_play(self) -> None:
+        env = make_environment(FakeSession(snapshots=[make_snapshot()] * 2, frame_step=3))
+        policy = EvasivePolicy()
+        steps = []
+        with patch.object(policy, "commit", wraps=policy.commit) as commit:
+            result = run_episode(env, policy, max_steps=1, on_step=steps.append)
+        self.assertEqual(result.frames, 3)
+        commit.assert_called_once_with(steps[0].action, frames=3)
 
     def test_counts_the_frames_the_episode_covered(self) -> None:
         env = build_env(make_snapshot(), make_snapshot(), make_snapshot(lives=-1, game_over=True))

@@ -8,6 +8,7 @@ scripted player.
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 from auto_th10 import Action, Observation, Th10Env, Transition
 
@@ -54,6 +55,15 @@ def score_delta(transition: Transition) -> float:
     )
 
 
+@runtime_checkable
+class _TimedPolicy(Protocol):
+    """Delay committing movement history until the stage clock is known."""
+
+    def recommend(self, observation: Observation) -> Action: ...
+
+    def commit(self, action: Action, *, frames: int) -> None: ...
+
+
 def run_episode(
     env: Th10Env,
     policy: Policy,
@@ -76,12 +86,16 @@ def run_episode(
     total_reward = 0.0
     terminated = False
     steps = 0
+    timed = policy if isinstance(policy, _TimedPolicy) else None
+    choose = timed.recommend if timed is not None else policy.decide
 
     try:
         while max_steps is None or steps < max_steps:
             steps += 1
-            action = policy.decide(observation)
+            action = choose(observation)
             transition = env.step(action)
+            if timed is not None:
+                timed.commit(transition.action, frames=transition.frames)
             observation = transition.next_observation
             reward = reward_fn(transition)
             terminated = transition.terminated
