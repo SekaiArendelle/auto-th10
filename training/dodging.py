@@ -28,11 +28,14 @@ NORMAL_SPEED = 4.5
 (GameManager.cpp's `playerSpeed[2] = {4.5, 2.0}`, in playfield pixels)."""
 
 HALF_WIDTH = 200.0
-FIELD_HEIGHT = 480.0
-"""The playfield as the game measures it: x runs -200 to 200 with 0 in the
-middle, y from 0 at the top to 480 at the bottom (GameManager.cpp's `ulCorner`
-and `drCorner`). The player is held inside it, so a move into a wall slides
-along it rather than leaving the field."""
+"""Reference map scale for position scoring, not the movement boundary."""
+
+PLAYER_X_LIMIT = 184.0
+PLAYER_TOP = 32.0
+PLAYER_BOTTOM = 432.0
+"""Reimu A, TH10 1.00a Easy: held each direction until successive live
+snapshots stopped moving on that axis. Predicting travel past these edges
+can make a stationary player look like they escaped a bullet."""
 
 COLLISION_MARGIN = 4.5
 """How far outside its own box the player still counts as hit (GameManager.cpp's
@@ -43,10 +46,9 @@ it cannot see far enough ahead to avoid."""
 BULLET_LEAD = 1.0
 """What a bullet's own `dx`/`dy` is multiplied by when it is extrapolated.
 
-The reference scales them by 0.5 without saying why, and we have not measured
-the game's own step against them yet, so the neutral 1.0 is the honest reading:
-one bullet step per frame. Lower it if the policy turns out to be careless
-around fast bullets.
+On Easy stages 1-2, 10,873 of 13,178 sampled moving bullets matched a
+next-frame position and velocity at this scale (rounded to 0.01), against
+478 at the reference's 0.5. This does not model acceleration.
 """
 
 SCAN_RADIUS = 150.0
@@ -243,8 +245,8 @@ def survival(
     calling a spot dangerous.
     """
     for frame in range(1, horizon + 1):
-        x = min(max(x + step_x, -HALF_WIDTH), HALF_WIDTH)
-        y = min(max(y + step_y, 0.0), FIELD_HEIGHT)
+        x = min(max(x + step_x, -PLAYER_X_LIMIT), PLAYER_X_LIMIT)
+        y = min(max(y + step_y, PLAYER_TOP), PLAYER_BOTTOM)
         for hazard_x, hazard_y, half_width, half_height, dx, dy in boxes:
             if (
                 abs(x - (hazard_x + dx * frame)) <= half_width + margin

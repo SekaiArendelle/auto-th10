@@ -14,10 +14,13 @@ def shoot_action(snapshot: Snapshot, decision: int) -> Action:
     """Hold shoot in combat, or tap it every other decision in dialogue.
 
     The game exposes no dialogue state in the snapshot. TH10AI's practical
-    heuristic is a quiet field: at most one enemy and no bullet within 33
-    pixels of the player. Alternating the shoot bit advances dialogue much
-    faster than holding it continuously because the game sees fresh presses.
+    heuristic can mistake a lone boss firing from across the field for
+    dialogue. Keep firing throughout a volley, even before it reaches us.
+    Alternating the shoot bit advances dialogue much faster than holding
+    it continuously because the game sees fresh presses.
     """
+    if snapshot.enemy_lasers or (snapshot.enemies and snapshot.enemy_bullets):
+        return Action.SHOOT
     radius_sqr = DIALOGUE_BULLET_RADIUS**2
     nearby_bullet = any(
         (bullet.x - snapshot.player.x) ** 2 + (bullet.y - snapshot.player.y) ** 2
