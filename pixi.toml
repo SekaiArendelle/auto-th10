@@ -24,6 +24,8 @@ build = { cmd = "cmake --build --preset dev", depends-on = ["configure"] }
 test-c = { cmd = "ctest --preset dev", depends-on = ["build"] }
 # Run `pixi run build` first; trailing arguments are appended, e.g. `pixi run ctl snapshot`.
 ctl = "build/dev/th10ctl.exe"
+# Enter a stage first. Defaults to one episode with the evasive policy.
+play = ".pixi/envs/default/python.exe -m training.evaluate"
 configure-release = "cmake --preset release --fresh"
 build-release = { cmd = "cmake --build --preset release", depends-on = ["configure-release"] }
 test-python = ".pixi/envs/default/python.exe -m unittest discover -s tests/python -v"
