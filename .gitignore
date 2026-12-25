@@ -9,6 +9,9 @@ __pycache__/
 *.egg-info/
 runs/
 
+# Reusable trajectory payloads; keep the store's README in source control.
+data/trajectories/*/
+
 # Prerequisites
 *.d
 
