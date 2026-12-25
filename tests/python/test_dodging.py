@@ -111,10 +111,19 @@ class SurvivalTests(unittest.TestCase):
         self.assertEqual(frames, 20)
 
     def test_a_move_into_the_wall_slides_along_it(self) -> None:
-        frames, end_x, end_y = dodging.survival(200.0, 400.0, 4.5, 0.0, (), horizon=3)
+        frames, end_x, end_y = dodging.survival(184.0, 400.0, 3.0, -3.0, (), horizon=3)
 
         self.assertEqual(frames, 4)
-        self.assertEqual((end_x, end_y), (200.0, 400.0))
+        self.assertEqual((end_x, end_y), (184.0, 391.0))
+
+    def test_bottom_wall_prevents_running_away_from_a_falling_bullet(self) -> None:
+        bullet = dodging.box(0.0, 410.0, 2.0, 2.0, dy=4.0)
+        result = dodging.survival(0.0, 432.0, 0.0, 4.5, (bullet,), horizon=6)
+        self.assertEqual(result, (4, 0.0, 432.0))
+
+    def test_player_stops_at_the_top_left_corner(self) -> None:
+        result = dodging.survival(-182.0, 34.0, -3.0, -3.0, (), horizon=2)
+        self.assertEqual(result, (3, -184.0, 32.0))
 
     def test_the_margin_is_what_turns_a_near_miss_into_a_hit(self) -> None:
         bullet = dodging.box(4.0, 400.0, 1.0, 1.0)

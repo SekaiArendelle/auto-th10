@@ -32,9 +32,7 @@ class FixedPolicyTests(unittest.TestCase):
 PLAYER = (0.0, 400.0)
 """Where the tests put the player: the middle of the field, near the bottom.
 
-The playfield is the game's own, x from -200 to 200 and y from 0 to 480 (see
-training/dodging.py), so these are real positions rather than arbitrary ones -
-the value of a spot depends on where it is.
+Position matters because the policy scores the spot each move reaches.
 """
 
 
@@ -70,6 +68,22 @@ class EvasivePolicyTests(unittest.TestCase):
         actions = [self.decide(enemy_bullets=(bullet,)) for _ in range(2)]
 
         self.assertTrue(all(Action.SHOOT in action for action in actions))
+
+    def test_keeps_shooting_at_a_lone_enemy_during_a_distant_volley(self) -> None:
+        enemy = make_enemy(0.0, 100.0)
+        bullet = make_bullet(0.0, 130.0)
+        for _ in range(4):
+            self.assertIn(Action.SHOOT, self.decide(enemies=(enemy,), enemy_bullets=(bullet,)))
+
+    def test_lone_enemy_returns_to_dialogue_taps_after_a_volley(self) -> None:
+        enemies = (make_enemy(0.0, 100.0),)
+        self.decide(enemies=enemies, enemy_bullets=(make_bullet(0.0, 140.0),))
+        self.assertNotIn(Action.SHOOT, self.decide(enemies=enemies))
+        self.assertIn(Action.SHOOT, self.decide(enemies=enemies))
+
+    def test_keeps_shooting_during_lasers(self) -> None:
+        for _ in range(2):
+            self.assertIn(Action.SHOOT, self.decide(enemy_lasers=(make_laser(100.0, 100.0),)))
 
     def test_a_bullet_beyond_33_pixels_does_not_stop_dialogue_tapping(self) -> None:
         bullet = make_bullet(33.1, 400.0)
@@ -185,6 +199,38 @@ class EvasivePolicyTests(unittest.TestCase):
 
         self.assertNotIn(Action.BOMB, action)
         self.assertFalse(action & (Action.LEFT | Action.RIGHT | Action.UP | Action.DOWN))
+
+    def test_brakes_in_a_pocket_when_every_straight_path_fails(self) -> None:
+        # A falling bullet closes the centre. The right pocket ends at x=21.5:
+        # slow right runs into the wall on frame 11, fast right on frame 5,
+        # but four fast steps followed by a stop fit at x=18.
+        walls = tuple(
+            make_bullet(x, y, dy=0.0)
+            for y in (390.0, 410.0) for x in (-8.0, 8.0, 24.0)
+        )
+        bullets = walls + (
+            make_bullet(-12.0, 400.0, dy=0.0),
+            make_bullet(30.0, 400.0, dy=0.0),
+            make_bullet(0.0, 372.0, dy=4.0),
+        )
+        action = self.decide(enemy_bullets=bullets)
+        self.assertIn(Action.RIGHT, action)
+        self.assertNotIn(Action.FOCUS, action)
+
+    def test_replanning_can_brake_before_the_pocket_wall_without_bombing(self) -> None:
+        # The only escape from the falling bullet is two fast steps right.
+        # At x=9 even a focused step would hit the wall at x=19.
+        walls = tuple(
+            make_bullet(x, y, dy=0.0)
+            for y in (390.0, 410.0) for x in (-8.0, 8.0)
+        ) + (make_bullet(-10.0, 400.0, dy=0.0), make_bullet(19.0, 400.0, dy=0.0))
+        for frame, x in enumerate((0.0, 4.5, 9.0)):
+            falling = make_bullet(0.0, 384.0 + 4 * frame, dy=4.0)
+            action = self.policy.decide(observe(make_snapshot(
+                player=(x, 400.0), power=100, enemy_bullets=walls + (falling,),
+            )))
+            expected = Action.RIGHT if frame < 2 else Action.FOCUS
+            self.assertEqual(action, expected | Action.SHOOT)
 
     def test_ignores_a_bullet_that_cannot_arrive_in_time(self) -> None:
         action = self.decide(enemy_bullets=(make_bullet(0.0, 100.0),))

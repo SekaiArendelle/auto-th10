@@ -202,6 +202,27 @@ class EvasivePolicy:
         # that is falling at the same speed. Staying alive longer only decides
         # between moves when none of them survives.
         survivors = [move for move in ranked if move[0] > self.horizon]
+        # Reconsider shorter prefixes on each decision so the previous
+        # four-frame sidestep can still brake after three more frames.
+        for brake in range(min(4, self.horizon - 1), 0, -1):
+            if survivors:
+                break
+            later = tuple(
+                (hx + brake * dx, hy + brake * dy, w, h, dx, dy)
+                for hx, hy, w, h, dx, dy in boxes
+            )
+            remaining = self.horizon - brake
+            for (first_hit, _, focused, key), (_, vx, vy) in zip(ranked, self._moves):
+                if first_hit <= brake:
+                    continue
+                _, stop_x, stop_y = dodging.survival(x, y, vx, vy, (), horizon=brake)
+                hit, _, _ = dodging.survival(
+                    stop_x, stop_y, 0.0, 0.0, later,
+                    horizon=remaining, margin=self.margin,
+                )
+                if hit > remaining:
+                    value = self._value(stop_x, stop_y, snapshot, boxes)
+                    survivors.append((self.horizon + 1, value, focused, key))
         if survivors:
             frames, _, _, action = max(survivors, key=lambda move: (move[1], move[2]))
             acceptable = survivors
