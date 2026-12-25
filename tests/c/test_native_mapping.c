@@ -221,6 +221,8 @@ int main(void) {
     check_attribute(PyExc_OSError, "winerror", "5", "open: the process could not be opened");
     RAISE(raise_open_result((th10_open_result){.tag = TH10_OPEN_OUT_OF_MEMORY}));
     check_exception(PyExc_MemoryError, "open: out of memory");
+    RAISE(raise_open_result((th10_open_result){.tag = TH10_OPEN_SUCCESS}));
+    check_exception(PyExc_SystemError, "open: a success in an error mapper is a binding bug");
     RAISE(raise_open_result((th10_open_result){.tag = (th10_open_result_tag)999}));
     check_exception(PyExc_SystemError, "open: an unknown tag is a binding bug");
 
@@ -260,6 +262,8 @@ int main(void) {
     }));
     check_attribute(PyExc_OSError, "winerror", "5", "input: a bridge Win32 failure");
     check_message(PyExc_OSError, "operation 10", "input: the failed bridge step is named");
+    RAISE(raise_input_result((th10_input_result){.tag = TH10_INPUT_SUCCESS}));
+    check_exception(PyExc_SystemError, "input: a success in an error mapper is a binding bug");
     RAISE(raise_input_result((th10_input_result){.tag = (th10_input_result_tag)999}));
     check_exception(PyExc_SystemError, "input: an unknown tag is a binding bug");
 
@@ -286,6 +290,8 @@ int main(void) {
     }));
     check_attribute(PyExc_OSError, "winerror", "5", "close: both failures at once");
     check_message(PyExc_OSError, "releasing the input failed", "close: both failures are named");
+    RAISE(raise_close_result((th10_close_result){.tag = TH10_CLOSE_SUCCESS}));
+    check_exception(PyExc_SystemError, "close: a success in an error mapper is a binding bug");
     RAISE(raise_close_result((th10_close_result){.tag = (th10_close_result_tag)999}));
     check_exception(PyExc_SystemError, "close: an unknown tag is a binding bug");
 
@@ -311,6 +317,13 @@ int main(void) {
                                     .element_size = 16},
     }));
     check_message(PyExc_MemoryError, "enemies", "snapshot: the failed array is named");
+    RAISE(raise_snapshot_result((th10_snapshot_result){
+        .tag = TH10_SNAPSHOT_ALLOCATION_FAILED,
+        .value.allocation_failed = {.array = (th10_snapshot_array)999},
+    }));
+    check_message(PyExc_MemoryError, "unknown array", "snapshot: an invalid array has a fallback");
+    RAISE(raise_snapshot_result((th10_snapshot_result){.tag = TH10_SNAPSHOT_SUCCESS}));
+    check_exception(PyExc_SystemError, "snapshot: a success in an error mapper is a binding bug");
     RAISE(raise_snapshot_result((th10_snapshot_result){.tag = (th10_snapshot_result_tag)999}));
     check_exception(PyExc_SystemError, "snapshot: an unknown tag is a binding bug");
 
@@ -342,10 +355,17 @@ int main(void) {
     }));
     check_attribute(PyExc_OSError, "winerror", "5", "write: a failed write carries the code");
     check_message(PyExc_OSError, "WriteProcessMemory", "write: the failed call is named");
+    RAISE(raise_write_result((th10_write_result){.tag = TH10_WRITE_SUCCESS}));
+    check_exception(PyExc_SystemError, "write: a success in an error mapper is a binding bug");
     RAISE(raise_write_result((th10_write_result){.tag = (th10_write_result_tag)999}));
     check_exception(PyExc_SystemError, "write: an unknown tag is a binding bug");
 
     /* th10_read_screen() */
+    ++run_checks;
+    if (screen_kind_name((th10_screen_kind)999) != NULL) {
+        ++failed_checks;
+        report_failure("screen: invalid kind", "expected no name, not a valid UNKNOWN screen");
+    }
     RAISE(raise_screen_result((th10_screen_result){.tag = TH10_SCREEN_INVALID_SESSION}));
     check_exception(session_closed_error, "screen: the session is closed");
     RAISE(raise_screen_result((th10_screen_result){
@@ -356,6 +376,8 @@ int main(void) {
                               .win32_error = 299},
     }));
     check_attribute(PyExc_OSError, "winerror", "299", "screen: a failed read carries the code");
+    RAISE(raise_screen_result((th10_screen_result){.tag = TH10_SCREEN_SUCCESS}));
+    check_exception(PyExc_SystemError, "screen: a success in an error mapper is a binding bug");
     RAISE(raise_screen_result((th10_screen_result){.tag = (th10_screen_result_tag)999}));
     check_exception(PyExc_SystemError, "screen: an unknown tag is a binding bug");
 
@@ -370,6 +392,8 @@ int main(void) {
     check_attribute(PyExc_OSError, "winerror", "5", "frames: a failed read carries the code");
     RAISE(raise_frames_result((th10_frames_result){.tag = TH10_FRAMES_INVALID_SESSION}));
     check_exception(session_closed_error, "frames: the session is closed");
+    RAISE(raise_frames_result((th10_frames_result){.tag = TH10_FRAMES_SUCCESS}));
+    check_exception(PyExc_SystemError, "frames: a success in an error mapper is a binding bug");
     RAISE(raise_frames_result((th10_frames_result){.tag = (th10_frames_result_tag)999}));
     check_exception(PyExc_SystemError, "frames: an unknown tag is a binding bug");
 
@@ -391,6 +415,8 @@ int main(void) {
                     "focus: a refusal with no Win32 error says so instead of decoding 0");
     RAISE(raise_focus_result((th10_focus_result){.tag = TH10_FOCUS_REJECTED}));
     check_exception(PyExc_RuntimeError, "focus: a refused request is not an OSError");
+    RAISE(raise_focus_result((th10_focus_result){.tag = TH10_FOCUS_SUCCESS}));
+    check_exception(PyExc_SystemError, "focus: a success in an error mapper is a binding bug");
     RAISE(raise_focus_result((th10_focus_result){.tag = (th10_focus_result_tag)999}));
     check_exception(PyExc_SystemError, "focus: an unknown tag is a binding bug");
 
@@ -454,6 +480,8 @@ int main(void) {
                   "capture: a short write has no errno to report");
     check_attribute(PyExc_OSError, "filename", "shot.bmp",
                     "capture: a short write still names the file");
+    RAISE(raise_capture_result((th10_capture_result){.tag = TH10_CAPTURE_SUCCESS}, path));
+    check_exception(PyExc_SystemError, "capture: a success in an error mapper is a binding bug");
     RAISE(raise_capture_result((th10_capture_result){.tag = (th10_capture_result_tag)999}, path));
     check_exception(PyExc_SystemError, "capture: an unknown tag is a binding bug");
 

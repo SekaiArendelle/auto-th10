@@ -199,6 +199,18 @@ static const char *scene_name(th10_scene scene) {
     return "TH10_SCENE_UNKNOWN";
 }
 
+static const char *screen_kind_name(th10_screen_kind kind) {
+    switch (kind) {
+        RETURN_TAG_NAME(TH10_SCREEN_KIND_UNKNOWN)
+        RETURN_TAG_NAME(TH10_SCREEN_KIND_STAGE)
+        RETURN_TAG_NAME(TH10_SCREEN_KIND_MENU)
+        RETURN_TAG_NAME(TH10_SCREEN_KIND_PAUSE_MENU)
+        RETURN_TAG_NAME(TH10_SCREEN_KIND_PAUSE_CONFIRM)
+        RETURN_TAG_NAME(TH10_SCREEN_KIND_NAME_ENTRY)
+    }
+    return "TH10_SCREEN_KIND_UNKNOWN";
+}
+
 #undef RETURN_TAG_NAME
 
 static void print_json_string(const char *text) {
@@ -276,7 +288,9 @@ static void print_open_failure(const th10_open_result *result) {
         win32_error = result->value.win32_error.code;
         has_win32_error = true;
         break;
-    default:
+    case TH10_OPEN_SUCCESS:
+    case TH10_OPEN_WINDOW_NOT_FOUND:
+    case TH10_OPEN_OUT_OF_MEMORY:
         break;
     }
 
@@ -446,7 +460,9 @@ static void print_snapshot_failure(const th10_snapshot_result *result) {
                     result->value.allocation_failed.requested_capacity,
                     result->value.allocation_failed.element_size);
             break;
-        default:
+        case TH10_SNAPSHOT_SUCCESS:
+        case TH10_SNAPSHOT_INVALID_ARGUMENT:
+        case TH10_SNAPSHOT_NOT_IN_GAME:
             break;
         }
         fputs("}\n", stderr);
@@ -755,8 +771,22 @@ static bool command_scene(void) {
  * command that parses its number this early is `screen`. */
 static bool parse_long(const char *text, long minimum, long maximum, long *out);
 
-/* Reports why a cursor could not be moved, the way the other commands report a
- * failure: the tag that came back, and the Win32 detail when there is one. */
+/* Only a READ_FAILED tag carries memory diagnostics. */
+static bool report_read_failure(const char *command, const th10_read_failure *failure) {
+    if (g_json) {
+        fprintf(stderr, "{\"error\":\"%s\"}\n", command);
+    } else if (failure != NULL) {
+        fprintf(stderr,
+                "%s failed: ReadProcessMemory at 0x%llx requested %zu bytes, read %zu "
+                "(Win32 error %lu)\n",
+                command, (unsigned long long)failure->address, failure->requested_size,
+                failure->bytes_read, (unsigned long)failure->win32_error);
+    } else {
+        fprintf(stderr, "%s failed: invalid session or result\n", command);
+    }
+    return false;
+}
+
 static bool report_write_failure(th10_write_result result) {
     if (g_json) {
         fputs("{\"error\":\"screen\"}\n", stderr);
@@ -772,13 +802,7 @@ static bool report_write_failure(th10_write_result result) {
                 (int)result.value.invalid_argument.count - 1);
         break;
     case TH10_WRITE_READ_FAILED:
-        fprintf(stderr,
-                "screen failed: ReadProcessMemory at 0x%llx requested %zu bytes, read %zu "
-                "(Win32 error %lu)\n",
-                (unsigned long long)result.value.read_failed.address,
-                result.value.read_failed.requested_size, result.value.read_failed.bytes_read,
-                (unsigned long)result.value.read_failed.win32_error);
-        break;
+        return report_read_failure("screen", &result.value.read_failed);
     case TH10_WRITE_FAILED:
         fprintf(stderr,
                 "screen failed: WriteProcessMemory at 0x%llx requested %zu bytes, wrote %zu "
@@ -787,6 +811,8 @@ static bool report_write_failure(th10_write_result result) {
                 result.value.write_failed.requested_size, result.value.write_failed.bytes_written,
                 (unsigned long)result.value.write_failed.win32_error);
         break;
+    case TH10_WRITE_INVALID_SESSION:
+    case TH10_WRITE_SUCCESS:
     default:
         fputs("screen failed: invalid session or result\n", stderr);
         break;
@@ -803,14 +829,6 @@ static bool report_write_failure(th10_write_result result) {
  * `hold shoot` after it writes the record - the eighteen presses the grid would
  * otherwise cost are not needed, and neither is the foreground. */
 static bool command_screen(const char *cursor_text) {
-    static const char *names[] = {
-        "TH10_SCREEN_KIND_UNKNOWN",
-        "TH10_SCREEN_KIND_STAGE",
-        "TH10_SCREEN_KIND_MENU",
-        "TH10_SCREEN_KIND_PAUSE_MENU",
-        "TH10_SCREEN_KIND_PAUSE_CONFIRM",
-        "TH10_SCREEN_KIND_NAME_ENTRY",
-    };
     th10_screen_result result;
     const char *screen;
 
@@ -831,23 +849,16 @@ static bool command_screen(const char *cursor_text) {
         }
     }
     result = th10_read_screen(g_session);
-    if (result.tag != TH10_SCREEN_SUCCESS) {
-        if (g_json) {
-            fputs("{\"error\":\"screen\"}\n", stderr);
-        } else if (result.tag == TH10_SCREEN_READ_FAILED) {
-            fprintf(stderr,
-                    "screen failed: ReadProcessMemory at 0x%llx requested %zu bytes, read %zu "
-                    "(Win32 error %lu)\n",
-                    (unsigned long long)result.value.read_failed.address,
-                    result.value.read_failed.requested_size,
-                    result.value.read_failed.bytes_read,
-                    (unsigned long)result.value.read_failed.win32_error);
-        } else {
-            fputs("screen failed: invalid session or result\n", stderr);
-        }
-        return false;
+    switch (result.tag) {
+    case TH10_SCREEN_SUCCESS:
+        break;
+    case TH10_SCREEN_READ_FAILED:
+        return report_read_failure("screen", &result.value.read_failed);
+    case TH10_SCREEN_INVALID_SESSION:
+    default:
+        return report_read_failure("screen", NULL);
     }
-    screen = names[(unsigned int)result.value.state.kind];
+    screen = screen_kind_name(result.value.state.kind);
     if (g_json) {
         printf("{\"screen\":\"%s\",\"cursor\":%d}\n", screen, (int)result.value.state.cursor);
     } else {
@@ -868,21 +879,14 @@ static bool command_frames(void) {
         return false;
     }
     result = th10_read_stage_frames(g_session);
-    if (result.tag != TH10_FRAMES_SUCCESS) {
-        if (g_json) {
-            fputs("{\"error\":\"frames\"}\n", stderr);
-        } else if (result.tag == TH10_FRAMES_READ_FAILED) {
-            fprintf(stderr,
-                    "frames failed: ReadProcessMemory at 0x%llx requested %zu bytes, read %zu "
-                    "(Win32 error %lu)\n",
-                    (unsigned long long)result.value.read_failed.address,
-                    result.value.read_failed.requested_size,
-                    result.value.read_failed.bytes_read,
-                    (unsigned long)result.value.read_failed.win32_error);
-        } else {
-            fputs("frames failed: invalid session or result\n", stderr);
-        }
-        return false;
+    switch (result.tag) {
+    case TH10_FRAMES_SUCCESS:
+        break;
+    case TH10_FRAMES_READ_FAILED:
+        return report_read_failure("frames", &result.value.read_failed);
+    case TH10_FRAMES_INVALID_SESSION:
+    default:
+        return report_read_failure("frames", NULL);
     }
     frames = result.value.frames;
     if (g_json) {

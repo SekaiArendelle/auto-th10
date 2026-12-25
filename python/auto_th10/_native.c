@@ -93,6 +93,7 @@ static int raise_open_result(th10_open_result result) {
         case TH10_OPEN_OUT_OF_MEMORY:
             PyErr_NoMemory();
             break;
+        case TH10_OPEN_SUCCESS:
         default:
             PyErr_SetString(PyExc_SystemError, "invalid th10_open result");
             break;
@@ -123,6 +124,7 @@ static int raise_input_result(th10_input_result result) {
             return raise_windows_error(result.value.bridge_failed.win32_error,
                                        "background input bridge operation %u failed",
                                        (unsigned int)result.value.bridge_failed.operation);
+        case TH10_INPUT_SUCCESS:
         default:
             PyErr_SetString(PyExc_SystemError, "invalid th10_set_input result");
             break;
@@ -146,6 +148,7 @@ static int raise_close_result(th10_close_result result) {
                                        "input failed with result tag %u",
                                        result.value.input_and_handle_failed.win32_error,
                                        (unsigned int)result.value.input_and_handle_failed.input.tag);
+        case TH10_CLOSE_SUCCESS:
         default:
             PyErr_SetString(PyExc_SystemError, "invalid th10_close result");
             break;
@@ -153,8 +156,17 @@ static int raise_close_result(th10_close_result result) {
     return -1;
 }
 
+static const char *snapshot_array_name(th10_snapshot_array array) {
+    switch (array) {
+        case TH10_SNAPSHOT_ENEMIES: return "enemies";
+        case TH10_SNAPSHOT_ENEMY_BULLETS: return "enemy bullets";
+        case TH10_SNAPSHOT_ENEMY_LASERS: return "enemy lasers";
+        case TH10_SNAPSHOT_RESOURCES: return "resources";
+    }
+    return "unknown";
+}
+
 static int raise_snapshot_result(th10_snapshot_result result) {
-    static const char *array_names[] = {"enemies", "enemy bullets", "enemy lasers", "resources"};
     switch (result.tag) {
         case TH10_SNAPSHOT_INVALID_ARGUMENT:
             /* The binding passes its own session and its own snapshot, so this
@@ -167,15 +179,13 @@ static int raise_snapshot_result(th10_snapshot_result result) {
         case TH10_SNAPSHOT_READ_FAILED:
             return raise_read_failure(&result.value.read_failed);
         case TH10_SNAPSHOT_ALLOCATION_FAILED: {
-            const unsigned int array = (unsigned int)result.value.allocation_failed.array;
-            const char *name = array < sizeof(array_names) / sizeof(array_names[0])
-                                   ? array_names[array]
-                                   : "unknown";
+            const char *name = snapshot_array_name(result.value.allocation_failed.array);
             PyErr_Format(PyExc_MemoryError, "could not grow %s array to %zu elements of %zu bytes",
                          name, result.value.allocation_failed.requested_capacity,
                          result.value.allocation_failed.element_size);
             break;
         }
+        case TH10_SNAPSHOT_SUCCESS:
         default:
             PyErr_SetString(PyExc_SystemError, "invalid th10_read_snapshot result");
             break;
@@ -206,6 +216,7 @@ static int raise_write_result(th10_write_result result) {
             return raise_read_failure(&result.value.read_failed);
         case TH10_WRITE_FAILED:
             return raise_write_failure(&result.value.write_failed);
+        case TH10_WRITE_SUCCESS:
         default:
             PyErr_SetString(PyExc_SystemError, "invalid th10_write_screen_cursor result");
             break;
@@ -223,6 +234,7 @@ static int raise_frames_result(th10_frames_result result) {
             break;
         case TH10_FRAMES_READ_FAILED:
             return raise_read_failure(&result.value.read_failed);
+        case TH10_FRAMES_SUCCESS:
         default:
             PyErr_SetString(PyExc_SystemError, "invalid th10_read_stage_frames result");
             break;
@@ -285,6 +297,7 @@ static int raise_capture_result(th10_capture_result result, PyObject *path) {
             return raise_file_error(result.win32_error, path, "opened");
         case TH10_CAPTURE_FILE_WRITE_FAILED:
             return raise_file_error(result.win32_error, path, "written");
+        case TH10_CAPTURE_SUCCESS:
         default:
             PyErr_SetString(PyExc_SystemError, "invalid th10_capture result");
             break;
@@ -371,6 +384,7 @@ static int raise_focus_result(th10_focus_result result) {
         case TH10_FOCUS_REJECTED:
             PyErr_SetString(PyExc_RuntimeError, "Windows rejected the foreground-window request");
             break;
+        case TH10_FOCUS_SUCCESS:
         default:
             PyErr_SetString(PyExc_SystemError, "invalid th10_focus result");
             break;
@@ -606,6 +620,7 @@ static int raise_screen_result(th10_screen_result result) {
             break;
         case TH10_SCREEN_READ_FAILED:
             return raise_read_failure(&result.value.read_failed);
+        case TH10_SCREEN_SUCCESS:
         default:
             PyErr_SetString(PyExc_SystemError, "invalid th10_read_screen result");
             break;
@@ -613,15 +628,20 @@ static int raise_screen_result(th10_screen_result result) {
     return -1;
 }
 
+static const char *screen_kind_name(th10_screen_kind kind) {
+    switch (kind) {
+        case TH10_SCREEN_KIND_UNKNOWN: return "TH10_SCREEN_KIND_UNKNOWN";
+        case TH10_SCREEN_KIND_STAGE: return "TH10_SCREEN_KIND_STAGE";
+        case TH10_SCREEN_KIND_MENU: return "TH10_SCREEN_KIND_MENU";
+        case TH10_SCREEN_KIND_PAUSE_MENU: return "TH10_SCREEN_KIND_PAUSE_MENU";
+        case TH10_SCREEN_KIND_PAUSE_CONFIRM: return "TH10_SCREEN_KIND_PAUSE_CONFIRM";
+        case TH10_SCREEN_KIND_NAME_ENTRY: return "TH10_SCREEN_KIND_NAME_ENTRY";
+    }
+    return NULL;
+}
+
 static PyObject *session_screen(py_th10_session *self, PyObject *ignored) {
-    static const char *names[] = {
-        "TH10_SCREEN_KIND_UNKNOWN",
-        "TH10_SCREEN_KIND_STAGE",
-        "TH10_SCREEN_KIND_MENU",
-        "TH10_SCREEN_KIND_PAUSE_MENU",
-        "TH10_SCREEN_KIND_PAUSE_CONFIRM",
-        "TH10_SCREEN_KIND_NAME_ENTRY",
-    };
+    const char *name;
     th10_screen_result result;
     (void)ignored;
 
@@ -633,14 +653,12 @@ static PyObject *session_screen(py_th10_session *self, PyObject *ignored) {
         raise_screen_result(result);
         return NULL;
     }
-    if ((unsigned int)result.value.state.kind >= sizeof(names) / sizeof(names[0])) {
-        /* A screen outside the enumeration means the C header and this table
-         * disagree, which is a bug here, not a game state. */
+    name = screen_kind_name(result.value.state.kind);
+    if (name == NULL) {
         PyErr_SetString(PyExc_SystemError, "invalid th10_read_screen result");
         return NULL;
     }
-    return Py_BuildValue(
-        "(si)", names[(unsigned int)result.value.state.kind], (int)result.value.state.cursor);
+    return Py_BuildValue("(si)", name, (int)result.value.state.cursor);
 }
 
 static PyObject *session_stage_frames(py_th10_session *self, PyObject *ignored) {
