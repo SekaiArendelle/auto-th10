@@ -35,19 +35,41 @@ enum {
     PLAYER = 0x4a8eb4,
     POSITION = 0x87c,
     SPEED = 0x890,
+    /* 0x432a90 sets state 4. 0x43122d checks timer < 8 before
+     * accepting a rescue. Live stage 1 frames 1353 -> 1354 after X:
+     * (state, timer, invulnerability) (4,0,6) -> (1,61,40), no life lost. */
+    PLAYER_STATE = 0x928,
+    STATE_TIMER = 0x948,
+    INVULNERABILITY = 0x8bb4,
+    /* 0x4311ac (normal) and 0x43124f (rescue). At frame 1362
+     * the bomb was active (1); the normal-only blocker was clear. */
+    BOMB_MANAGER = 0x4a8d64,
+    BOMB_ACTIVE = 0x3c,
+    DIALOGUE_MANAGER = 0x4a8d84,
+    NORMAL_BLOCK = 0x4438,
     /* 0x41288a walks nodes (object, next). Matched stage 1 sprites and
      * excluded the invisible controller at (0,0), flags 0x1020. */
     ENEMIES = 0x4a8d7c,
     HEAD = 0x68,
     ENEMY_POS = 0x1070,
     ENEMY_SIZE = 0x110c,
+    /* 0x411bc7 uses ENEMY_SIZE for damage from shots; 0x411df3..0x411e48
+     * gates contact separately and halves the first contact diameter.
+     * Live stage 1: 40x40 target with 16 diameter at frame 125; frame
+     * 1362 had zero contact timers and null overrides on all nine nodes. */
+    CONTACT_DIAMETER = 0x1114,
+    CONTACT_TIMER = 0x25ac,
     FLAGS = 0x25bc,
+    CONTACT_OVERRIDE = 0x2674,
     /* 0x408d07..0x408de3. Stage clock 1401: two 4x4 streams, slot 40
      * (144.6,283.5) moving (1.1,2.2); inactive slots retain old floats. */
     BULLETS = 0x4a8d68,
     FIRST_BULLET = 0x64,
     BULLET_COUNT = 2000,
     BULLET_SIZE = 0x910,
+    /* First byte: removal at 0x408903, damage and shape at 0x408b9c.
+     * Live frame 1362: fading 4x4 slots retained flags 3/7. The live
+     * type table selects 0x409548 (circle bit) for type 17, radius 14. */
     BULLET_STATE = 0x4b2,
     BULLET_POS = 0x43c,
     VELOCITY = 0x448,
@@ -77,6 +99,7 @@ enum {
      * Only 4 and 2 test collisions; keep 3 for advance warning. */
     TIMED_LINE_VTABLE = 0x494abc,
     TIMED_PHASE = 0x0c,
+    TIMED_WARNING = 3,
     TIMED_FADING = 5,
     LINE_ORIGIN = 0x3c,
     LINE_ANGLE = 0x54,
@@ -162,23 +185,67 @@ static bool enemies(HANDLE process, PyObject *list) {
     if (!object(process, ENEMIES, &manager) || !READ(manager + HEAD, node))
         return false;
     for (unsigned count = 0; node; ++count) {
-        uint32_t links[2], flags;
-        float pos[2], size[2];
+        uint32_t links[2], flags, callback;
+        int timer;
+        float pos[2], size[2], diameter;
+        unsigned char contact[CONTACT_OVERRIDE - CONTACT_TIMER + sizeof(uint32_t)];
+        PyObject *row;
         if (count >= 4096) {
             PyErr_SetString(PyExc_RuntimeError, "Invalid TH11 enemy list");
             return false;
         }
-        if (!READ(node, links) || !READ(links[0] + FLAGS, flags))
+        if (!READ(node, links) || !READ(links[0] + CONTACT_TIMER, contact))
             return false;
         node = links[1];
+        memcpy(&flags, contact + (FLAGS - CONTACT_TIMER), sizeof(flags));
         if (flags & 0x20)
             continue;
         if (!READ(links[0] + ENEMY_POS, pos) || !READ(links[0] + ENEMY_SIZE, size) ||
-            !valid_pair(pos, "enemy position") || !valid_size(size, "enemy size") ||
-            !append(list, Py_BuildValue("(ffff)", pos[0], pos[1], size[0], size[1])))
+            !valid_pair(pos, "enemy position") || !valid_size(size, "enemy size"))
+            return false;
+        memcpy(&timer, contact, sizeof(timer));
+        memcpy(&callback, contact + (CONTACT_OVERRIDE - CONTACT_TIMER), sizeof(callback));
+        if ((flags & 0x400002) || timer > 0) {
+            row = Py_BuildValue("(ffffO)", pos[0], pos[1], size[0], size[1], Py_None);
+        }
+        else if (callback) {
+            /* Custom handlers bypass the circle. Retain the old target-box
+             * approximation rather than silently declaring these harmless. */
+            row = Py_BuildValue("(ffff)", pos[0], pos[1], size[0], size[1]);
+        }
+        else {
+            if (!READ(links[0] + CONTACT_DIAMETER, diameter))
+                return false;
+            if (!isfinite(diameter) || diameter < 0) {
+                PyErr_SetString(PyExc_RuntimeError, "Invalid TH11 contact diameter");
+                return false;
+            }
+            row = Py_BuildValue("(fffff)", pos[0], pos[1], size[0], size[1], diameter / 2);
+        }
+        if (!append(list, row))
             return false;
     }
     return true;
+}
+
+static bool projectile(PyObject *bullets, const unsigned char *slot) {
+    uint16_t state;
+    bool circular = (slot[0] & 0x10) != 0;
+    float pos[2], velocity[2], size[2];
+    memcpy(&state, slot + BULLET_STATE, sizeof(state));
+    if (state != 1 || !(slot[0] & 2) || (slot[0] & 8))
+        return true;
+    memcpy(pos, slot + BULLET_POS, sizeof(pos));
+    memcpy(velocity, slot + VELOCITY, sizeof(velocity));
+    memcpy(size, slot + HITBOX, sizeof(size));
+    /* 0x431e00 halves both extents; 0x431f70 takes the first as a radius. */
+    if (circular)
+        size[0] = size[1] = 2 * size[0];
+    if (!valid_pair(pos, "bullet position") || !valid_pair(velocity, "bullet velocity") ||
+        !valid_size(size, "bullet hitbox"))
+        return false;
+    return append(bullets, Py_BuildValue("(ffffffO)", pos[0], pos[1], size[0], size[1], velocity[0], velocity[1],
+                                         circular ? Py_True : Py_False));
 }
 
 /* Batch adjacent slots; a syscall per inactive projectile would dominate the frame. */
@@ -192,19 +259,7 @@ static bool projectiles(HANDLE process, PyObject *bullets, PyObject *items) {
         if (!sample(process, manager + FIRST_BULLET + start * BULLET_SIZE, block, n * BULLET_SIZE))
             return false;
         for (int j = 0; j < n; ++j) {
-            const unsigned char *slot = block + j * BULLET_SIZE;
-            uint16_t state;
-            float pos[2], velocity[2], size[2];
-            memcpy(&state, slot + BULLET_STATE, sizeof(state));
-            if (state != 1)
-                continue;
-            memcpy(pos, slot + BULLET_POS, sizeof(pos));
-            memcpy(velocity, slot + VELOCITY, sizeof(velocity));
-            memcpy(size, slot + HITBOX, sizeof(size));
-            if (!valid_pair(pos, "bullet position") || !valid_pair(velocity, "bullet velocity") ||
-                !valid_size(size, "bullet hitbox"))
-                return false;
-            if (!append(bullets, Py_BuildValue("(ffffff)", pos[0], pos[1], size[0], size[1], velocity[0], velocity[1])))
+            if (!projectile(bullets, block + j * BULLET_SIZE))
                 return false;
         }
     }
@@ -237,6 +292,7 @@ static bool lasers(HANDLE process, PyObject *list) {
     for (unsigned count = 0; node; ++count) {
         unsigned char data[LINE_WIDTH + sizeof(float)];
         uint32_t vtable;
+        bool active = true;
         float pos[2], angle, length, width;
         if (count >= 4096) {
             PyErr_SetString(PyExc_RuntimeError, "Invalid TH11 laser list");
@@ -253,6 +309,7 @@ static bool lasers(HANDLE process, PyObject *list) {
         if (vtable == TIMED_LINE_VTABLE) {
             uint32_t phase;
             memcpy(&phase, data + TIMED_PHASE, sizeof(phase));
+            active = phase != TIMED_WARNING;
             if (phase == TIMED_FADING)
                 continue;
         }
@@ -277,19 +334,27 @@ static bool lasers(HANDLE process, PyObject *list) {
         }
         /* Include growing beams and both tips conservatively, even before
          * the game's length threshold for collision checks. */
-        if (!append(list, Py_BuildValue("(fffff)", pos[0], pos[1], width, length, angle)))
+        if (!append(list, Py_BuildValue("(fffffO)", pos[0], pos[1], width, length, angle, active ? Py_True : Py_False)))
             return false;
     }
     return true;
 }
 
 PyObject *th11_snapshot(HANDLE process) {
-    uint32_t player, score;
+    uint32_t player, score, bomb, dialogue;
+    int state, timer, invulnerability, active, blocked;
     int power, maximum, unit, speeds[2];
     float pos[2];
     PyObject *targets, *bullets, *items, *beams, *result = NULL;
     if (!object(process, PLAYER, &player) || !READ(player + POSITION, pos) || !READ(player + SPEED, speeds) ||
         !READ(SCORE, score) || !READ(POWER, power) || !READ(MAX_POWER, maximum) || !READ(POWER_UNIT, unit))
+        return NULL;
+    if (!READ(player + PLAYER_STATE, state) || !READ(player + STATE_TIMER, timer) ||
+        !READ(player + INVULNERABILITY, invulnerability) || !READ(BOMB_MANAGER, bomb) ||
+        !READ(DIALOGUE_MANAGER, dialogue))
+        return NULL;
+    active = blocked = 1;
+    if ((bomb && !READ(bomb + BOMB_ACTIVE, active)) || (dialogue && !READ(dialogue + NORMAL_BLOCK, blocked)))
         return NULL;
     if (!valid_pair(pos, "player position"))
         return NULL;
@@ -299,8 +364,9 @@ PyObject *th11_snapshot(HANDLE process) {
     beams = PyList_New(0);
     if (targets && bullets && items && beams && lasers(process, beams) && enemies(process, targets) &&
         projectiles(process, bullets, items)) {
-        result = Py_BuildValue("(IiiiffiiOOOO)", score, power, maximum, unit, pos[0], pos[1], speeds[0], speeds[1],
-                               targets, bullets, items, beams);
+        result =
+            Py_BuildValue("(Iiiiffii(iiiii)OOOO)", score, power, maximum, unit, pos[0], pos[1], speeds[0], speeds[1],
+                          state, timer, invulnerability, active, blocked, targets, bullets, items, beams);
     }
     Py_XDECREF(beams);
     Py_XDECREF(items);

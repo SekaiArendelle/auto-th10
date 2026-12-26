@@ -2,7 +2,7 @@ import math
 import unittest
 from unittest.mock import Mock, call, patch
 
-from auto_th import Action, EnemyLaser, PickupEffect
+from auto_th import Action, ContactEnemy, EnemyBullet, EnemyLaser, PickupEffect, Rect
 from auto_th11 import Th11Env, snapshot
 
 
@@ -11,7 +11,8 @@ class Th11Tests(unittest.TestCase):
         self.session = Mock()
         self.session.status.return_value = (10, 3, 0, 1, 1)
         self.session.snapshot.return_value = (
-            3617, 24, 80, 20, 184, 400, 576, 256, [(1, 2, 10, 10)], [(3, 4, 4, 4, 1, 2)], [(1, 2, 1), (4, 5, 99)], []
+            3617, 24, 80, 20, 184, 400, 576, 256, (1, 54, 0, 0, 0),
+            [(1, 2, 10, 10, 5)], [(3, 4, 4, 4, 1, 2, False)], [(1, 2, 1), (4, 5, 99)], [],
         )
         self.enterContext(patch("auto_th11._native.Session", return_value=self.session))
         self.enterContext(patch("auto_th11.time.sleep"))
@@ -26,6 +27,33 @@ class Th11Tests(unittest.TestCase):
         self.assertEqual(view.enemy_bullets[0].dy, 2)
         self.assertEqual(view.pickups[0].effects, PickupEffect.POWER | PickupEffect.BOMB_RESERVE)
         self.assertEqual(view.pickups[1].effects, PickupEffect.NONE)
+
+    def test_contact_and_bullet_shapes_survive_projection(self) -> None:
+        targets, bullets, _, beams = self.session.snapshot.return_value[-4:]
+        targets[:] = [(0, 30, 40, 40, 8), (1, 2, 24, 24, None), (3, 4, 24, 24)]
+        bullets.append((1, 2, 28, 28, 0, 3, True))
+        beams.append((0, 0, 2, 360, 1.57, False))
+        view = snapshot(self.session).view
+        self.assertEqual(view.enemies, (
+            ContactEnemy(0, 30, 40, 40, 8), ContactEnemy(1, 2, 24, 24, None), Rect(3, 4, 24, 24),
+        ))
+        self.assertEqual(view.enemy_bullets[1], EnemyBullet(1, 2, 28, 28, 0, 3, circular=True))
+        self.assertFalse(view.enemy_lasers[0].active)
+
+    def test_bomb_gate_and_rescue_timer(self) -> None:
+        raw = self.session.snapshot.return_value
+        for defense, frames, ready in (
+            ((1, 54, 66, 0, 0), 0, True), ((1, 54, 0, 0, 1), 0, False),
+            ((4, 0, 6, 0, 0), 8, True), ((4, 7, 0, 0, 1), 1, True),
+            ((4, 7, 0, 1, 0), 1, False), ((4, 8, 0, 0, 0), 0, False),
+            ((2, 0, 180, 0, 0), 0, False), ((1, 61, 40, 1, 0), 0, False),
+        ):
+            with self.subTest(defense=defense):
+                self.session.snapshot.return_value = (*raw[:8], defense, *raw[9:])
+                inv = snapshot(self.session).view.inventory
+                self.assertEqual(inv.deathbomb_frames, frames)
+                self.assertEqual(inv.invulnerable_frames, defense[2])
+                self.assertIs(inv.can_request_bomb, ready)
 
     def test_opposing_stage_three_lasers_keep_current_length_and_direction(self) -> None:
         self.assertEqual(snapshot(self.session).view.enemy_lasers, ())

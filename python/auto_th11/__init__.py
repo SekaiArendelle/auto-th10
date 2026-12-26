@@ -6,7 +6,8 @@ from types import TracebackType
 from typing import NamedTuple
 
 from auto_th import (
-    Action, EnemyBullet, EnemyLaser, Inventory, Movement, Observation, Pickup, PickupEffect, Point, Rect, Transition,
+    Action, ContactEnemy, EnemyBullet, EnemyLaser, Inventory, Movement, Observation, Pickup, PickupEffect, Point,
+    Rect, Transition,
 )
 from . import _native
 
@@ -80,7 +81,8 @@ def _sample(session: _native.Session) -> tuple[Status, Frame]:
         if before.menu is None or (before.playing and before.clock == 0):
             raise _Loading("TH11 is not in a loaded stage")
         try:
-            score, power, maximum, unit, x, y, speed, focus, targets, bullets, items, beams = session.snapshot()
+            (score, power, maximum, unit, x, y, speed, focus, defense,
+             targets, bullets, items, beams) = session.snapshot()
         except ReferenceError as error:
             # A manager vanished after the status poll. Other native errors
             # (including unsupported geometry) must still propagate.
@@ -103,11 +105,19 @@ def _sample(session: _native.Session) -> tuple[Status, Frame]:
         raise RuntimeError("TH11 changed frames during every snapshot")
     if not (0 < unit <= maximum and 0 <= power <= maximum and speed > 0 and focus > 0):
         raise RuntimeError("Invalid TH11 player state")
+    state, timer, invulnerability, active, blocked = defense
+    # 0x431225: the rescue branch bypasses the normal dialogue gate, but
+    # still requires an idle bomb manager and one unit of power.
+    remaining = 8 - timer if state == 4 and 0 <= timer < 8 else 0
+    ready = not active and (remaining > 0 or (state == 1 and not blocked))
     view = Observation(
         player=Point(x, y),
-        inventory=Inventory(before.lives, power / unit, maximum / unit, power // unit),
+        inventory=Inventory(
+            before.lives, power / unit, maximum / unit, power // unit,
+            bomb_ready=ready, deathbomb_frames=remaining, invulnerable_frames=max(0, invulnerability),
+        ),
         score=score * 10,
-        enemies=tuple(Rect(*enemy) for enemy in targets),
+        enemies=tuple(Rect(*enemy) if len(enemy) == 4 else ContactEnemy(*enemy) for enemy in targets),
         enemy_bullets=tuple(EnemyBullet(*bullet) for bullet in bullets),
         enemy_lasers=tuple(EnemyLaser(*beam) for beam in beams),
         pickups=tuple(Pickup(px, py, _EFFECTS.get(kind, PickupEffect.NONE)) for px, py, kind in items),

@@ -286,11 +286,15 @@ retrying. There is no foreground fallback. One episode only; no menu restart.
 The smoke test covers Easy stage 1, not all enemy/item states or endings.
 TH11 projects the moving and timed straight lasers observed in stage 3 at their
 current length. Timed widths above 32 are adjusted to preserve their larger
-collision half-width in the shared policy. It includes growing tips and timed warning lines so the
-policy can move early, but drops timed beams when they begin their harmless fade.
+collision half-width in the shared policy. Growing tips are included conservatively.
+Timed warnings remain visible but are not treated as active hazards; fading beams are dropped.
 This approximates the danger area rather than reproducing the exact collision box.
 Unverified laser types stop the run.
-Bomb availability is estimated from whole power levels, not a cooldown signal.
+TH11 reports circular bullets by diameter and keeps enemy shot targets separate
+from contact circles. Custom contact handlers still use the target rectangle as
+an approximation; their actual geometry is unknown.
+Bomb requests require a whole power level and an open input gate. A confirmed
+post-hit rescue window takes priority over the policy's estimated cooldown.
 
 Use a short smoke run before a longer training session, with an unused checkpoint directory:
 
