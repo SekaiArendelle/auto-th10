@@ -278,6 +278,9 @@ or writing game memory. TH11 can be foreground for viewing. Unlike the TH10
 bridge this does not isolate physical input: avoid pressing gameplay keys or
 using a controller while watching. Switching away may still pause the game;
 the backend requests polling again but never auto-resumes an unexpected menu.
+On a stage clear the backend releases input and waits past frame 30 of the
+new stage, since deferred setup can reset the clock a second time. Only the
+final stage clock contributes to the transition's frame count.
 A limited run requests pause on exit; if control is lost, check the game before
 retrying. There is no foreground fallback. One episode only; no menu restart.
 The smoke test covers Easy stage 1, not all enemy/item states or endings.

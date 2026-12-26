@@ -52,6 +52,12 @@ def status(session: _native.Session) -> Status:
     return Status(*session.status())
 
 
+# TH11 1.00a update 0x420390 can defer scene setup until timer 0x1e,
+# then reset the clock again (observed 30 -> 1 entering stage 4). A new
+# stage number and live managers alone don't establish a playable frame.
+_DEFERRED_SETUP_FRAME = 30
+
+
 class _Loading(RuntimeError):
     pass
 
@@ -189,7 +195,7 @@ class Th11Env:
                     if reset_seen:
                         raise RuntimeError(f"TH11 stage clock reset: {previous.clock} -> {state.clock}")
                     reset_seen = True
-                else:
+                elif state.clock > _DEFERRED_SETUP_FRAME:
                     try:
                         current = snapshot(self._session)
                     except _Loading:

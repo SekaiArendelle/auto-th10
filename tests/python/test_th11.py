@@ -89,33 +89,55 @@ class Th11Tests(unittest.TestCase):
             self.session.set_input.reset_mock()
             self.session.status.side_effect = [
                 (10058, 0, 0, 3, 1), (0, 0, 0, 3, 1), (0, None, 0, 3, 1), (0, 0, 0, 3, 2),
-                (2, 0, 0, 3, 2), (2, 0, 0, 3, 2), (2, 0, 0, 3, 2),
+                (2, 0, 0, 3, 2), (31, 0, 0, 3, 2), (31, 0, 0, 3, 2), (31, 0, 0, 3, 2),
             ]
             transition = env.step(Action.SHOOT)
             self.session.status.side_effect = None
-            self.session.status.return_value = (2, 0, 0, 3, 2)
+            self.session.status.return_value = (31, 0, 0, 3, 2)
             self.assertEqual(self.session.set_input.call_args_list, [call(Action.SHOOT), call(Action.NONE)])
             self.assertFalse(transition.terminated)
             self.assertEqual(transition.next_observation.stage, 2)
-            self.assertEqual(transition.frames, 2)
+            self.assertEqual(transition.frames, 31)
             self.assertEqual(env.step(Action.LEFT).frames, 3)
-            self.assertEqual(env.frames, 5)
+            self.assertEqual(env.frames, 34)
+
+    def test_stage_four_deferred_setup_resets_at_thirty(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        self.session.status.return_value = (12000, 3, 0, 2, 3)
+        with Th11Env() as env:
+            env.reset()
+            self.session.set_input.reset_mock()
+            self.session.snapshot.reset_mock()
+            self.session.status.side_effect = [
+                (12000, 0, 0, 2, 3),
+                *((clock, 0, 0, 2, 4) for clock in (1, 29, 30, 30, 1, 2, 30, 31, 31, 31)),
+            ]
+            transition = env.step(Action.SHOOT)
+            self.session.status.side_effect = None
+            self.session.status.return_value = (31, 0, 0, 2, 4)
+            self.assertEqual(self.session.set_input.call_args_list, [call(Action.SHOOT), call(Action.NONE)])
+            self.session.snapshot.assert_called_once_with()
+            self.assertEqual(transition.next_observation.stage, 4)
+            self.assertEqual(transition.frames, 31)
+            self.assertEqual(env.step(Action.LEFT).frames, 3)
+            self.assertEqual(env.frames, 34)
 
     def test_unload_inside_snapshot_and_late_stage_number(self) -> None:
         self.session.set_input.side_effect = self.apply
+        self.session.status.return_value = (1000, 3, 0, 1, 1)
         with Th11Env() as env:
             env.reset()
             self.session.snapshot.side_effect = [ReferenceError(), ReferenceError(), self.session.snapshot.return_value]
             self.session.status.side_effect = [
-                (10, 0, 0, 1, 1), (11, 0, 0, 1, 1), (11, 0, 0, 1, 1),
-                (1, 0, 0, 1, 1), (1, 0, 0, 1, 2), (1, 0, 0, 1, 2),
-                (2, 0, 0, 1, 2), (2, 0, 0, 1, 2), (2, 0, 0, 1, 2),
+                (1000, 0, 0, 1, 1), (1001, 0, 0, 1, 1), (1001, 0, 0, 1, 1),
+                (1, 0, 0, 1, 1), (31, 0, 0, 1, 2), (31, 0, 0, 1, 2),
+                (32, 0, 0, 1, 2), (32, 0, 0, 1, 2), (32, 0, 0, 1, 2),
             ]
             transition = env.step(Action.SHOOT)
             self.session.status.side_effect = None
-            self.session.status.return_value = (2, 0, 0, 1, 2)
+            self.session.status.return_value = (32, 0, 0, 1, 2)
             self.assertEqual(transition.next_observation.stage, 2)
-            self.assertEqual(transition.frames, 2)
+            self.assertEqual(transition.frames, 32)
 
     def test_loading_during_stop_skips_escape(self) -> None:
         self.session.set_input.side_effect = self.apply
@@ -129,14 +151,15 @@ class Th11Tests(unittest.TestCase):
 
     def test_stage_changed_during_decision_skips_stale_action(self) -> None:
         self.session.set_input.side_effect = self.apply
+        self.session.status.return_value = (1000, 3, 0, 1, 1)
         with Th11Env() as env:
             env.reset()
             self.session.set_input.reset_mock()
-            self.session.status.return_value = (1, 0, 0, 1, 2)
+            self.session.status.return_value = (31, 0, 0, 1, 2)
             transition = env.step(Action.LEFT)
             self.session.set_input.assert_not_called()
             self.assertEqual(transition.action, Action.NONE)
-            self.assertEqual(transition.frames, 1)
+            self.assertEqual(transition.frames, 31)
 
     def test_cleanup_timeout_does_not_replace_transition_error(self) -> None:
         self.session.set_input.side_effect = self.apply
