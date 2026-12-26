@@ -11,9 +11,10 @@ from . import _native
 
 class Status(NamedTuple):
     clock: int
-    menu: int
+    menu: int | None
     cursor: int
     lives: int
+    stage: int
 
     @property
     def playing(self) -> bool:
@@ -35,6 +36,7 @@ _EFFECTS = {
 class Frame:
     clock: int
     view: Observation
+    stage: int
 
     @property
     def score(self) -> int:
@@ -48,10 +50,21 @@ def status(session: _native.Session) -> Status:
     return Status(*session.status())
 
 
+class _Loading(RuntimeError):
+    pass
+
+
 def snapshot(session: _native.Session) -> Frame:
     for _ in range(4):
         before = status(session)
-        score, power, maximum, unit, x, y, speed, focus, targets, bullets, items = session.snapshot()
+        if before.menu is None or (before.playing and before.clock == 0):
+            raise _Loading("TH11 is not in a loaded stage")
+        try:
+            score, power, maximum, unit, x, y, speed, focus, targets, bullets, items = session.snapshot()
+        except ReferenceError as error:
+            # A manager vanished after the status poll. Other native errors
+            # (including unsupported geometry) must still propagate.
+            raise _Loading(str(error)) from error
         if status(session) == before:
             break
     else:
@@ -68,7 +81,7 @@ def snapshot(session: _native.Session) -> Frame:
         pickups=tuple(Pickup(px, py, _EFFECTS.get(kind, PickupEffect.NONE)) for px, py, kind in items),
         movement=Movement(speed / 128, focus / 128, 184, 32, 432),
     )
-    return Frame(before.clock, view)
+    return Frame(before.clock, view, before.stage)
 
 
 class Th11Env:
@@ -101,6 +114,8 @@ class Th11Env:
     def _toggle(self, *, resume: bool) -> None:
         session = self._session
         state = status(session)
+        if not resume and (state.clock == 0 or state.menu is None):
+            return
         if not (state.resumable if resume else state.playing):
             raise RuntimeError(f"Unexpected TH11 pause state: {state}")
         try:
@@ -131,9 +146,15 @@ class Th11Env:
             self._current = snapshot(session)
             self.frames = 0
             return self._current
-        except BaseException:
-            self.stop()
+        except BaseException as error:
+            self._stop_after_error(error)
             raise
+
+    def _stop_after_error(self, error: BaseException) -> None:
+        try:
+            self.stop()
+        except Exception as cleanup:
+            error.add_note(f"TH11 cleanup also failed: {cleanup!r}")
 
     def stop(self) -> None:
         if self._closed:
@@ -142,11 +163,43 @@ class Th11Env:
         if self._attached:
             try:
                 self._session.set_input(Action.NONE)
-                if status(self._session).playing:
+                state = status(self._session)
+                # Loading can look like gameplay, but Escape cannot pause it.
+                if state.playing and state.clock > 0:
                     self._toggle(resume=False)
             finally:
                 self._session.stop()
                 self._attached = False
+
+    def _next_stage(self, previous: Frame, state: Status) -> Frame:
+        # The counter can reach zero before the stage number changes. Never
+        # carry a held action across loading or auto-resume an unexpected menu.
+        deadline = time.monotonic() + 10.0
+        reset_seen = False
+        while True:
+            if not 1 <= previous.stage < 6 or state.stage not in (previous.stage, previous.stage + 1):
+                raise RuntimeError(f"Unexpected TH11 stage change: {previous.stage} -> {state.stage}")
+            if state.menu is not None and not state.playing:
+                raise RuntimeError(f"Unexpected TH11 state during stage change: {state}")
+            if state.playing and 0 < state.clock < previous.clock:
+                if state.stage == previous.stage:
+                    # Stage and clock are separate reads; confirm a regression.
+                    if reset_seen:
+                        raise RuntimeError(f"TH11 stage clock reset: {previous.clock} -> {state.clock}")
+                    reset_seen = True
+                else:
+                    try:
+                        current = snapshot(self._session)
+                    except _Loading:
+                        pass  # Managers are still being installed.
+                    else:
+                        if current.stage != state.stage or current.clock < state.clock:
+                            raise RuntimeError("TH11 stage changed while loading")
+                        return current
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"TH11 stage transition timed out after frame {previous.clock}: {state}")
+            time.sleep(0.003)
+            state = status(self._session)
 
     def step(self, action: Action) -> Transition[Frame]:
         previous = self._current
@@ -160,17 +213,15 @@ class Th11Env:
             deadline = started + 1.0
             refresh = started + 0.05
             state = status(session)
-            if state.clock < previous.clock:
-                raise RuntimeError("TH11 stage changed")
-            if state.playing:
+            applied = Action.NONE
+            if state.playing and state.stage == previous.stage and state.clock >= previous.clock:
                 # Policy evaluation may have consumed frames before the key went down.
                 pressed_at = state.clock
                 try:
                     session.set_input(action)
-                    while state.playing and state.clock <= pressed_at:
+                    applied = action
+                    while state.playing and state.stage == previous.stage and state.clock == pressed_at:
                         now = time.monotonic()
-                        if state.clock < pressed_at:
-                            raise RuntimeError(f"TH11 stage clock reset: {pressed_at} -> {state.clock}")
                         if now >= deadline:
                             raise TimeoutError(f"TH11 stage clock stalled for 1s: {state}")
                         # A focus change may disable polling during the hold. Retry only
@@ -184,16 +235,25 @@ class Th11Env:
                     session.set_input(Action.NONE)
             if state.menu and state.lives >= 0:
                 raise RuntimeError(f"Unexpected TH11 menu: {state}")
-            current = snapshot(session)
-            elapsed = current.clock - previous.clock
-            if elapsed < 0:
-                raise RuntimeError("TH11 stage changed")
+            if state.menu is None or state.stage != previous.stage or state.clock < previous.clock:
+                current = self._next_stage(previous, state)
+            else:
+                # Loading may begin between the last poll and the snapshot.
+                try:
+                    current = snapshot(session)
+                except _Loading:
+                    current = self._next_stage(previous, status(session))
+                else:
+                    if current.stage != previous.stage or current.clock < previous.clock:
+                        current = self._next_stage(previous, status(session))
+            # Match TH10: loading time contributes no simulated frames.
+            elapsed = current.clock if current.stage != previous.stage else current.clock - previous.clock
             self.frames += elapsed
             self._current = current
             ended = current.view.inventory.lives < 0
             if ended:
                 self.stop()
-            return Transition(previous, action, current, elapsed, ended)
-        except BaseException:
-            self.stop()
+            return Transition(previous, applied, current, elapsed, ended)
+        except BaseException as error:
+            self._stop_after_error(error)
             raise

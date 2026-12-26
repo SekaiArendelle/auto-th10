@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from auto_th import Action, PickupEffect
 from auto_th11 import Th11Env, snapshot
@@ -8,7 +8,7 @@ from auto_th11 import Th11Env, snapshot
 class Th11Tests(unittest.TestCase):
     def setUp(self) -> None:
         self.session = Mock()
-        self.session.status.return_value = (10, 3, 0, 1)
+        self.session.status.return_value = (10, 3, 0, 1, 1)
         self.session.snapshot.return_value = (
             3617, 24, 80, 20, 184, 400, 576, 256, [(1, 2, 10, 10)], [(3, 4, 4, 4, 1, 2)], [(1, 2, 1), (4, 5, 99)]
         )
@@ -27,23 +27,23 @@ class Th11Tests(unittest.TestCase):
         self.assertEqual(view.pickups[1].effects, PickupEffect.NONE)
 
     def test_inconsistent_frames_fail(self) -> None:
-        self.session.status.side_effect = [(n, 0, 0, 1) for n in range(8)]
+        self.session.status.side_effect = [(n, 0, 0, 1, 1) for n in range(1, 9)]
         with self.assertRaises(RuntimeError):
             snapshot(self.session)
 
     def test_wrong_pause_entry_never_attaches(self) -> None:
-        self.session.status.return_value = (10, 3, 1, 1)
+        self.session.status.return_value = (10, 3, 1, 1, 1)
         with Th11Env() as env, self.assertRaises(RuntimeError):
             env.reset()
         self.session.start.assert_not_called()
         self.session.set_input.assert_not_called()
 
     def apply(self, action: Action) -> None:
-        clock, menu, cursor, lives = self.session.status.return_value
+        clock, menu, cursor, lives, stage = self.session.status.return_value
         if action == Action.ESCAPE:
-            self.session.status.return_value = (clock, 3 - menu, cursor, lives)
+            self.session.status.return_value = (clock, 3 - menu, cursor, lives, stage)
         elif action == Action.LEFT:
-            self.session.status.return_value = (clock + 3, menu, cursor, lives)
+            self.session.status.return_value = (clock + 3, menu, cursor, lives, stage)
         elif action == Action.RIGHT:
             raise KeyboardInterrupt
 
@@ -53,7 +53,7 @@ class Th11Tests(unittest.TestCase):
             env.reset()
             self.assertEqual(env.step(Action.LEFT).frames, 3)
             self.session.set_input.assert_called_with(Action.NONE)
-        self.assertEqual(self.session.status.return_value, (13, 3, 0, 1))
+        self.assertEqual(self.session.status.return_value, (13, 3, 0, 1, 1))
         self.session.stop.assert_called_once()
         env.close()
         self.session.close.assert_called_once()
@@ -64,11 +64,91 @@ class Th11Tests(unittest.TestCase):
         self.session.set_input.side_effect = self.apply
         with Th11Env() as env:
             env.reset()
-            self.session.status.return_value = (12, 0, 0, 1)
+            self.session.status.return_value = (12, 0, 0, 1, 1)
             with patch("auto_th11.time.sleep") as wait:
                 transition = env.step(Action.LEFT)
                 wait.assert_called_once()
             self.assertEqual(transition.frames, 5)
+
+    def test_stage_clear_releases_keys_and_waits_for_next_stage(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        self.session.status.return_value = (10058, 3, 0, 3, 1)
+        with Th11Env() as env:
+            env.reset()
+            self.session.set_input.reset_mock()
+            self.session.status.side_effect = [
+                (10058, 0, 0, 3, 1), (0, 0, 0, 3, 1), (0, None, 0, 3, 1), (0, 0, 0, 3, 2),
+                (2, 0, 0, 3, 2), (2, 0, 0, 3, 2), (2, 0, 0, 3, 2),
+            ]
+            transition = env.step(Action.SHOOT)
+            self.session.status.side_effect = None
+            self.session.status.return_value = (2, 0, 0, 3, 2)
+            self.assertEqual(self.session.set_input.call_args_list, [call(Action.SHOOT), call(Action.NONE)])
+            self.assertFalse(transition.terminated)
+            self.assertEqual(transition.next_observation.stage, 2)
+            self.assertEqual(transition.frames, 2)
+            self.assertEqual(env.step(Action.LEFT).frames, 3)
+            self.assertEqual(env.frames, 5)
+
+    def test_unload_inside_snapshot_and_late_stage_number(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        with Th11Env() as env:
+            env.reset()
+            self.session.snapshot.side_effect = [ReferenceError(), ReferenceError(), self.session.snapshot.return_value]
+            self.session.status.side_effect = [
+                (10, 0, 0, 1, 1), (11, 0, 0, 1, 1), (11, 0, 0, 1, 1),
+                (1, 0, 0, 1, 1), (1, 0, 0, 1, 2), (1, 0, 0, 1, 2),
+                (2, 0, 0, 1, 2), (2, 0, 0, 1, 2), (2, 0, 0, 1, 2),
+            ]
+            transition = env.step(Action.SHOOT)
+            self.session.status.side_effect = None
+            self.session.status.return_value = (2, 0, 0, 1, 2)
+            self.assertEqual(transition.next_observation.stage, 2)
+            self.assertEqual(transition.frames, 2)
+
+    def test_loading_during_stop_skips_escape(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        with Th11Env() as env:
+            env.reset()
+            self.session.set_input.reset_mock()
+            self.session.status.side_effect = [(10, 0, 0, 1, 1), (0, 0, 0, 1, 1)]
+            env.stop()
+            self.session.set_input.assert_called_once_with(Action.NONE)
+            self.session.stop.assert_called_once()
+
+    def test_stage_changed_during_decision_skips_stale_action(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        with Th11Env() as env:
+            env.reset()
+            self.session.set_input.reset_mock()
+            self.session.status.return_value = (1, 0, 0, 1, 2)
+            transition = env.step(Action.LEFT)
+            self.session.set_input.assert_not_called()
+            self.assertEqual(transition.action, Action.NONE)
+            self.assertEqual(transition.frames, 1)
+
+    def test_cleanup_timeout_does_not_replace_transition_error(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        with Th11Env() as env:
+            env.reset()
+            self.session.status.return_value = (1, 0, 0, 1, 3)
+            with patch.object(Th11Env, "_toggle", side_effect=TimeoutError("pause failed")):
+                with self.assertRaisesRegex(RuntimeError, "Unexpected TH11 stage change") as caught:
+                    env.step(Action.LEFT)
+            self.assertIn("pause failed", caught.exception.__notes__[0])
+            self.session.stop.assert_called_once()
+
+    def test_zero_clock_timeout_never_sends_escape(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        with Th11Env() as env:
+            env.reset()
+            self.session.set_input.reset_mock()
+            self.session.status.return_value = (0, 0, 0, 1, 1)
+            with patch("auto_th11.time.monotonic", side_effect=[0, 0, 11]):
+                with self.assertRaisesRegex(TimeoutError, "stage transition timed out"):
+                    env.step(Action.SHOOT)
+            self.session.set_input.assert_called_once_with(Action.NONE)
+            self.session.stop.assert_called_once()
 
     def test_clock_reset_during_hold_is_not_a_polling_timeout(self) -> None:
         self.session.set_input.side_effect = self.apply
@@ -77,15 +157,15 @@ class Th11Tests(unittest.TestCase):
 
             def reset_on_left(action: Action) -> None:
                 if action == Action.LEFT:
-                    self.session.status.return_value = (0, 0, 0, 1)
+                    self.session.status.return_value = (2, 0, 0, 1, 1)
                 else:
                     self.apply(action)
 
             self.session.set_input.side_effect = reset_on_left
-            with self.assertRaisesRegex(RuntimeError, "stage clock reset: 10 -> 0"):
+            with self.assertRaisesRegex(RuntimeError, "stage clock reset: 10 -> 2"):
                 env.step(Action.LEFT)
             self.session.stop.assert_called_once()
-            self.assertEqual(self.session.status.return_value, (0, 3, 0, 1))
+            self.assertEqual(self.session.status.return_value, (2, 3, 0, 1, 1))
 
     def test_stalled_clock_reports_state_and_releases_input(self) -> None:
         self.session.set_input.side_effect = self.apply

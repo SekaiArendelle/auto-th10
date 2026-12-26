@@ -14,6 +14,9 @@ enum {
      * Live stage 1: this and the thread timer advanced 3345 -> 3359
      * while the adjacent counter went 0 -> 14; pause froze both. */
     CLOCK_FRAME = 0x4a5734,
+    /* thprac STAGE_NUM; live 1.00a read 2 at frame 382 after the first
+     * clear and 3 at frame 91 after the second. Not policy input. */
+    STAGE_NUMBER = 0x4a5728,
     MAX_POWER = 0x4a5748,
     POWER_UNIT = 0x4a574c,
     /* 0x4576d3 branches away from GetKeyboardState on bit 10. Clear in the
@@ -79,7 +82,7 @@ static bool object(HANDLE process, uintptr_t address, uint32_t *value) {
         return false;
     if (*value)
         return true;
-    PyErr_SetString(PyExc_RuntimeError, "TH11 is not in a loaded stage");
+    PyErr_SetString(PyExc_ReferenceError, "TH11 is not in a loaded stage");
     return false;
 }
 
@@ -98,11 +101,17 @@ bool th11_keyboard_state(HANDLE process, bool *polling) {
 
 PyObject *th11_status(HANDLE process) {
     uint32_t menu, player;
-    int clock, state, cursor, lives;
-    if (!object(process, PLAYER, &player) || !object(process, MENU, &menu) || !READ(menu + MENU_STATE, state) ||
-        !READ(menu + CURSOR, cursor) || !READ(LIVES, lives) || !READ(CLOCK_FRAME, clock))
+    int clock, state, cursor, lives, stage;
+    if (!READ(STAGE_NUMBER, stage) || !READ(CLOCK_FRAME, clock) || !READ(LIVES, lives) || !READ(PLAYER, player) ||
+        !READ(MENU, menu))
         return NULL;
-    return Py_BuildValue("(iiii)", clock, state, cursor, lives);
+    /* Scene objects may be absent between stages. Do not report this as
+     * gameplay (menu 0), or hide an actual process read failure. */
+    if (!player || !menu)
+        return Py_BuildValue("(iOiii)", clock, Py_None, 0, lives, stage);
+    if (!READ(menu + MENU_STATE, state) || !READ(menu + CURSOR, cursor))
+        return NULL;
+    return Py_BuildValue("(iiiii)", clock, state, cursor, lives, stage);
 }
 
 static bool append(PyObject *list, PyObject *row) {
