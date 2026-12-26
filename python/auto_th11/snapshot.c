@@ -1,4 +1,5 @@
 #include "snapshot.h"
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -60,10 +61,20 @@ enum {
     ITEM_STATE = 0x464,
     ITEM_POS = 0x434,
     KIND = 0x468,
-    /* List traversal at 0x41f810; confirmed empty during stage 1 streams.
-     * Do not pretend nonempty, as yet uncalibrated lasers are safe. */
+    /* List traversal at 0x41f810. Empty in stage 1; stage 3 frame 1303
+     * linked two opposing beams directly through +8, then NULL. */
     LASERS = 0x4a8e94,
     LASER_HEAD = 0x18,
+    LASER_NEXT = 0x08,
+    /* Both live vtables point to update 0x425cc0. It extends the segment
+     * from +3c/+40 along +54 using current length +58 (not cap +450)
+     * and width +5c. Both started at (-76.9,114.66), length 7.875,
+     * width 12, angles pi and zero, matching the opposing velocities. */
+    LINE_VTABLE = 0x494a64,
+    LINE_ORIGIN = 0x3c,
+    LINE_ANGLE = 0x54,
+    LINE_LENGTH = 0x58,
+    LINE_WIDTH = 0x5c,
 };
 
 static bool sample(HANDLE process, uintptr_t address, void *out, size_t count) {
@@ -192,24 +203,61 @@ static bool projectiles(HANDLE process, PyObject *bullets, PyObject *items) {
     return true;
 }
 
+static bool lasers(HANDLE process, PyObject *list) {
+    uint32_t manager, node;
+    if (!object(process, LASERS, &manager) || !READ(manager + LASER_HEAD, node))
+        return false;
+    for (unsigned count = 0; node; ++count) {
+        unsigned char data[LINE_WIDTH + sizeof(float)];
+        uint32_t vtable;
+        float pos[2], angle, length, width;
+        if (count >= 4096) {
+            PyErr_SetString(PyExc_RuntimeError, "Invalid TH11 laser list");
+            return false;
+        }
+        if (!READ(node, data))
+            return false;
+        memcpy(&vtable, data, sizeof(vtable));
+        if (vtable != LINE_VTABLE) {
+            PyErr_Format(PyExc_RuntimeError, "Unsupported TH11 laser type: 0x%x", vtable);
+            return false;
+        }
+        memcpy(&node, data + LASER_NEXT, sizeof(node));
+        memcpy(pos, data + LINE_ORIGIN, sizeof(pos));
+        memcpy(&angle, data + LINE_ANGLE, sizeof(angle));
+        memcpy(&length, data + LINE_LENGTH, sizeof(length));
+        memcpy(&width, data + LINE_WIDTH, sizeof(width));
+        if (!isfinite(pos[0]) || !isfinite(pos[1]) || !isfinite(angle) || !isfinite(length) || !isfinite(width) ||
+            length < 0 || width < 0) {
+            PyErr_SetString(PyExc_RuntimeError, "Invalid TH11 line laser geometry");
+            return false;
+        }
+        /* Include growing beams and both tips conservatively, even before
+         * the game's length threshold for collision checks. */
+        if (!append(list, Py_BuildValue("(fffff)", pos[0], pos[1], width, length, angle)))
+            return false;
+    }
+    return true;
+}
+
 PyObject *th11_snapshot(HANDLE process) {
-    uint32_t player, manager, laser, score;
+    uint32_t player, score;
     int power, maximum, unit, speeds[2];
     float pos[2];
-    PyObject *targets, *bullets, *items, *result = NULL;
+    PyObject *targets, *bullets, *items, *beams, *result = NULL;
     if (!object(process, PLAYER, &player) || !READ(player + POSITION, pos) || !READ(player + SPEED, speeds) ||
-        !READ(SCORE, score) || !READ(POWER, power) || !READ(MAX_POWER, maximum) || !READ(POWER_UNIT, unit) ||
-        !object(process, LASERS, &manager) || !READ(manager + LASER_HEAD, laser))
+        !READ(SCORE, score) || !READ(POWER, power) || !READ(MAX_POWER, maximum) || !READ(POWER_UNIT, unit))
         return NULL;
-    if (laser)
-        return PyErr_Format(PyExc_RuntimeError, "TH11 laser geometry not yet supported");
     targets = PyList_New(0);
     bullets = PyList_New(0);
     items = PyList_New(0);
-    if (targets && bullets && items && enemies(process, targets) && projectiles(process, bullets, items)) {
-        result = Py_BuildValue("(IiiiffiiOOO)", score, power, maximum, unit, pos[0], pos[1], speeds[0], speeds[1],
-                               targets, bullets, items);
+    beams = PyList_New(0);
+    if (targets && bullets && items && beams && lasers(process, beams) && enemies(process, targets) &&
+        projectiles(process, bullets, items)) {
+        result = Py_BuildValue("(IiiiffiiOOOO)", score, power, maximum, unit, pos[0], pos[1], speeds[0], speeds[1],
+                               targets, bullets, items, beams);
     }
+    Py_XDECREF(beams);
     Py_XDECREF(items);
     Py_XDECREF(bullets);
     Py_XDECREF(targets);

@@ -1,7 +1,8 @@
+import math
 import unittest
 from unittest.mock import Mock, call, patch
 
-from auto_th import Action, PickupEffect
+from auto_th import Action, EnemyLaser, PickupEffect
 from auto_th11 import Th11Env, snapshot
 
 
@@ -10,7 +11,7 @@ class Th11Tests(unittest.TestCase):
         self.session = Mock()
         self.session.status.return_value = (10, 3, 0, 1, 1)
         self.session.snapshot.return_value = (
-            3617, 24, 80, 20, 184, 400, 576, 256, [(1, 2, 10, 10)], [(3, 4, 4, 4, 1, 2)], [(1, 2, 1), (4, 5, 99)]
+            3617, 24, 80, 20, 184, 400, 576, 256, [(1, 2, 10, 10)], [(3, 4, 4, 4, 1, 2)], [(1, 2, 1), (4, 5, 99)], []
         )
         self.enterContext(patch("auto_th11._native.Session", return_value=self.session))
         self.enterContext(patch("auto_th11.time.sleep"))
@@ -25,6 +26,16 @@ class Th11Tests(unittest.TestCase):
         self.assertEqual(view.enemy_bullets[0].dy, 2)
         self.assertEqual(view.pickups[0].effects, PickupEffect.POWER | PickupEffect.BOMB_RESERVE)
         self.assertEqual(view.pickups[1].effects, PickupEffect.NONE)
+
+    def test_opposing_stage_three_lasers_keep_current_length_and_direction(self) -> None:
+        self.assertEqual(snapshot(self.session).view.enemy_lasers, ())
+        self.session.snapshot.return_value[-1].extend([
+            (-76.9, 114.66, 12, 7.875, math.pi), (-76.9, 114.66, 12, 7.875, 0),
+        ])
+        self.assertEqual(snapshot(self.session).to_observation().enemy_lasers, (
+            EnemyLaser(x=-76.9, y=114.66, width=12, height=7.875, radian=math.pi),
+            EnemyLaser(x=-76.9, y=114.66, width=12, height=7.875, radian=0),
+        ))
 
     def test_inconsistent_frames_fail(self) -> None:
         self.session.status.side_effect = [(n, 0, 0, 1, 1) for n in range(1, 9)]

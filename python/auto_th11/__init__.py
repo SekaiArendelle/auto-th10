@@ -5,7 +5,9 @@ from dataclasses import dataclass
 from types import TracebackType
 from typing import NamedTuple
 
-from auto_th import Action, EnemyBullet, Inventory, Movement, Observation, Pickup, PickupEffect, Point, Rect, Transition
+from auto_th import (
+    Action, EnemyBullet, EnemyLaser, Inventory, Movement, Observation, Pickup, PickupEffect, Point, Rect, Transition,
+)
 from . import _native
 
 
@@ -60,7 +62,7 @@ def snapshot(session: _native.Session) -> Frame:
         if before.menu is None or (before.playing and before.clock == 0):
             raise _Loading("TH11 is not in a loaded stage")
         try:
-            score, power, maximum, unit, x, y, speed, focus, targets, bullets, items = session.snapshot()
+            score, power, maximum, unit, x, y, speed, focus, targets, bullets, items, beams = session.snapshot()
         except ReferenceError as error:
             # A manager vanished after the status poll. Other native errors
             # (including unsupported geometry) must still propagate.
@@ -77,7 +79,7 @@ def snapshot(session: _native.Session) -> Frame:
         score=score * 10,
         enemies=tuple(Rect(*enemy) for enemy in targets),
         enemy_bullets=tuple(EnemyBullet(*bullet) for bullet in bullets),
-        enemy_lasers=(),
+        enemy_lasers=tuple(EnemyLaser(*beam) for beam in beams),
         pickups=tuple(Pickup(px, py, _EFFECTS.get(kind, PickupEffect.NONE)) for px, py, kind in items),
         movement=Movement(speed / 128, focus / 128, 184, 32, 432),
     )
