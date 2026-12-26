@@ -43,14 +43,29 @@ if(AUTO_TH10_BUILD_PYTHON)
     target_compile_features(_native PRIVATE c_std_17)
     target_link_libraries(_native PRIVATE th10_core)
     target_include_directories(_native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    Python3_add_library(th11_native MODULE WITH_SOABI
+        python/auto_th11/_native.c
+        python/auto_th11/snapshot.c
+    )
+    target_compile_features(th11_native PRIVATE c_std_17)
+    target_link_libraries(th11_native PRIVATE kernel32 user32 advapi32)
+    set_target_properties(th11_native PROPERTIES
+        OUTPUT_NAME _native
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto_th11"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto_th11"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto_th11"
+    )
     if(MSVC)
         # Official Windows Python builds use the release CRT, including when the
         # extension itself is compiled with debug information.
-        set_property(TARGET _native PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+        set_property(TARGET _native th11_native PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
         target_compile_options(_native PRIVATE /U_DEBUG)
+        target_compile_options(th11_native PRIVATE /U_DEBUG)
     endif()
     install(TARGETS _native LIBRARY DESTINATION auto_th10 RUNTIME DESTINATION auto_th10)
+    install(TARGETS th11_native LIBRARY DESTINATION auto_th11 RUNTIME DESTINATION auto_th11)
     install(FILES python/auto_th/__init__.py DESTINATION auto_th)
+    install(FILES python/auto_th11/__init__.py python/auto_th11/__main__.py DESTINATION auto_th11)
     install(FILES
         python/auto_th10/__init__.py
         python/auto_th10/env.py
