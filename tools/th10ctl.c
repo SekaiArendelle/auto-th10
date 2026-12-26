@@ -24,6 +24,10 @@
 #include <string.h>
 #include <wchar.h>
 
+#pragma push_macro("TH10_UNREACHABLE")
+#undef TH10_UNREACHABLE
+#include "macros.h"
+
 typedef struct action_entry {
     uint32_t value;
     const char *name;
@@ -52,8 +56,17 @@ static const action_entry ACTIONS[] = {
 static volatile LONG interrupted = 0;
 
 static const char *input_backend_name(input_backend backend) {
-    return backend == INPUT_BACKEND_BACKGROUND ? "background" : "foreground";
+    switch (backend) {
+    case INPUT_BACKEND_BACKGROUND:
+        return "background";
+    case INPUT_BACKEND_FOREGROUND:
+        return "foreground";
+    }
+    /* Only main selects a backend, and it rejects unrecognized names. */
+    TH10_UNREACHABLE();
 }
+
+#pragma pop_macro("TH10_UNREACHABLE")
 
 static void print_usage(input_backend backend) {
     printf("Usage: th10ctl [options] [command [arguments...]]\n"
@@ -102,6 +115,8 @@ static void print_usage(input_backend backend) {
     printf("\nSelected input backend: %s\n", input_backend_name(backend));
 }
 
+#pragma push_macro("RETURN_TAG_NAME")
+#undef RETURN_TAG_NAME
 #define RETURN_TAG_NAME(tag_value)                                                                 \
     case tag_value:                                                                                \
         return #tag_value;
@@ -208,7 +223,7 @@ static const char *screen_kind_name(th10_screen_kind kind) {
     return "TH10_SCREEN_KIND_UNKNOWN";
 }
 
-#undef RETURN_TAG_NAME
+#pragma pop_macro("RETURN_TAG_NAME")
 
 static void print_json_string(const char *text) {
     putchar('"');
@@ -918,7 +933,7 @@ static bool command_input(th10_session *session, input_backend backend, uint32_t
     th10_input_result result;
     th10_focus_result focus_result;
     char actions[128];
-    const char *backend_name;
+    const char *backend_name = input_backend_name(backend);
 
     if (backend == INPUT_BACKEND_BACKGROUND) {
         /* The in-process bridge feeds the word after DirectInput and joystick state
@@ -928,7 +943,6 @@ static bool command_input(th10_session *session, input_backend backend, uint32_t
         if (result.tag != TH10_INPUT_SUCCESS) {
             goto input_failed;
         }
-        backend_name = "background";
     } else {
         /* Foreground input is an explicit compatibility path. It intentionally
          * takes focus before th10_set_input() sends virtual keys to the desktop. */
@@ -936,7 +950,6 @@ static bool command_input(th10_session *session, input_backend backend, uint32_t
         if (!report_focus(&focus_result, json)) {
             return false;
         }
-        backend_name = "foreground";
     }
     result = th10_set_input(session, mask);
     if (result.tag != TH10_INPUT_SUCCESS) {

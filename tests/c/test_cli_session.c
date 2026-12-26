@@ -12,7 +12,18 @@ static BOOL register_handler(PHANDLER_ROUTINE handler, BOOL add);
 #define th10_set_input fake_input
 #define SetConsoleCtrlHandler register_handler
 #define Sleep(ms) ((void)(ms))
+
+/* Exercise both a prior include and a collision with the caller's macros. */
+#include "../../tools/macros.h"
+#undef TH10_UNREACHABLE
+#define TH10_UNREACHABLE 17
+#define RETURN_TAG_NAME 23
 #include "../../tools/th10ctl.c"
+#if TH10_UNREACHABLE != 17 || RETURN_TAG_NAME != 23
+    #error "th10ctl did not restore the original macros"
+#endif
+#undef RETURN_TAG_NAME
+#undef TH10_UNREACHABLE
 
 struct th10_session {
     uint32_t mask;

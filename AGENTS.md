@@ -112,6 +112,10 @@ C17 throughout. Keep all targets warning-free.
 - **Enum switches.** Omit `default` for exhaustive matches, including result tags, so GCC and Clang can diagnose
   missing cases with `-Werror=switch`. Handle invalid runtime values after the switch when needed. Reserve
   `default` for intentional partial matches where future members should also take the fallback.
+- **Unreachable paths.** Exhausting the declared members does not exclude invalid enum values. Use
+  `TH10_UNREACHABLE()` after a switch only when all cases exit and a documented invariant rules out other
+  values. Keep defensive fallbacks at API boundaries. Debug builds abort; reaching the release builtin is
+  undefined behavior.
 - **Win32 detail stays in the result or is dropped.** When a Win32 call fails, capture `GetLastError()` immediately
   into the result *before* any other call can clobber it (see `th10_open` in `src/session.c`).
 - **`bool` return plus an optional out-parameter is the internal read idiom.** `th10_read_memory` reports success and
