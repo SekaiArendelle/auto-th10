@@ -23,6 +23,11 @@ Run all automated tests (includes the debug build):
 pixi run test
 ```
 
+See [Testing](tests/README.md) for focused tests, static analysis, benchmarks,
+and live verification. Pixi also supplies the pinned formatter; preview changes
+with `pixi run git-clang-format -f --diff HEAD -- path/to/file.c`. Omit
+`--diff` to apply only after reviewing the affected lines.
+
 To build only the debug binaries:
 
 ```powershell
