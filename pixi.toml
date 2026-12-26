@@ -18,21 +18,39 @@ torch = ">=2.9"
 tensorboard = ">=2.21"
 clang-format = ">=20,<21"
 
+# Use the active prefix even when Pixi stores environments outside the workspace.
+# Windows activation expands %VAR%; Pixi tasks below expand $VAR.
+[activation.env]
+AUTO_TH10_PYTHON = '%CONDA_PREFIX%\python.exe'
+AUTO_TH10_CMAKE = '%CONDA_PREFIX%\Library\bin\cmake.exe'
+AUTO_TH10_CTEST = '%CONDA_PREFIX%\Library\bin\ctest.exe'
+AUTO_TH10_NINJA = '%CONDA_PREFIX%\Library\bin\ninja.exe'
+AUTO_TH10_GCC = '%CONDA_PREFIX%\Library\bin\x86_64-w64-mingw32-gcc.exe'
+AUTO_TH10_TENSORBOARD = '%CONDA_PREFIX%\Scripts\tensorboard.exe'
+AUTO_TH10_CLANG_FORMAT = '%CONDA_PREFIX%\Scripts\clang-format.exe'
+AUTO_TH10_GIT_CLANG_FORMAT = '%CONDA_PREFIX%\Scripts\git-clang-format.exe'
+
 [tasks]
-python = ".pixi/envs/default/python.exe"
-configure = "cmake --preset dev --fresh"
-build = { cmd = "cmake --build --preset dev", depends-on = ["configure"] }
-configure-analysis = 'cmake --preset dev -B build/analysis --fresh "-DCMAKE_C_FLAGS_DEBUG=-g -fanalyzer -Werror"'
-analyze = { cmd = "cmake --build build/analysis", depends-on = ["configure-analysis"] }
-test-c = { cmd = "ctest --preset dev", depends-on = ["build"] }
+python = '"$AUTO_TH10_PYTHON"'
+cmake = '"$AUTO_TH10_CMAKE"'
+ctest = '"$AUTO_TH10_CTEST"'
+ninja = '"$AUTO_TH10_NINJA"'
+tensorboard = '"$AUTO_TH10_TENSORBOARD"'
+clang-format = '"$AUTO_TH10_CLANG_FORMAT"'
+git-clang-format = '"$AUTO_TH10_GIT_CLANG_FORMAT" --binary "$AUTO_TH10_CLANG_FORMAT"'
+
+configure = '"$AUTO_TH10_CMAKE" --preset dev --fresh -DCMAKE_MAKE_PROGRAM="$AUTO_TH10_NINJA" -DCMAKE_C_COMPILER="$AUTO_TH10_GCC" -DPython3_EXECUTABLE="$AUTO_TH10_PYTHON"'
+build = { cmd = '"$AUTO_TH10_CMAKE" --build --preset dev', depends-on = ["configure"] }
+configure-analysis = '"$AUTO_TH10_CMAKE" --preset dev -B build/analysis --fresh "-DCMAKE_C_FLAGS_DEBUG=-g -fanalyzer -Werror" -DCMAKE_MAKE_PROGRAM="$AUTO_TH10_NINJA" -DCMAKE_C_COMPILER="$AUTO_TH10_GCC" -DPython3_EXECUTABLE="$AUTO_TH10_PYTHON"'
+analyze = { cmd = '"$AUTO_TH10_CMAKE" --build build/analysis', depends-on = ["configure-analysis"] }
+test-c = { cmd = '"$AUTO_TH10_CTEST" --preset dev', depends-on = ["build"] }
 # Run `pixi run build` first; trailing arguments are appended, e.g. `pixi run ctl snapshot`.
 ctl = "build/dev/th10ctl.exe"
 # Enter a stage first. Defaults to one episode with the evasive policy.
-play = ".pixi/envs/default/python.exe -m training.evaluate"
-configure-release = "cmake --preset release --fresh"
-build-release = { cmd = "cmake --build --preset release", depends-on = ["configure-release"] }
-test-python = ".pixi/envs/default/python.exe -m unittest discover -s tests/python -v"
-test-training = ".pixi/envs/default/python.exe -m unittest discover -s tests/python -p \"test_rl_*.py\" -v"
-bench-policy = ".pixi/envs/default/python.exe -m benches.policy"
-tensorboard = "tensorboard"
+play = '"$AUTO_TH10_PYTHON" -m training.evaluate'
+configure-release = '"$AUTO_TH10_CMAKE" --preset release --fresh -DCMAKE_MAKE_PROGRAM="$AUTO_TH10_NINJA" -DCMAKE_C_COMPILER="$AUTO_TH10_GCC" -DPython3_EXECUTABLE="$AUTO_TH10_PYTHON"'
+build-release = { cmd = '"$AUTO_TH10_CMAKE" --build --preset release', depends-on = ["configure-release"] }
+test-python = '"$AUTO_TH10_PYTHON" -m unittest discover -s tests/python -v'
+test-training = '"$AUTO_TH10_PYTHON" -m unittest discover -s tests/python -p "test_rl_*.py" -v'
+bench-policy = '"$AUTO_TH10_PYTHON" -m benches.policy'
 test = { depends-on = ["test-c", "test-python"] }
