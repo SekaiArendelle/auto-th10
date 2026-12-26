@@ -109,8 +109,9 @@ C17 throughout. Keep all targets warning-free.
   `tag` enum and a `value` union carrying the details (see `th10_open_result`, `th10_input_result`,
   `th10_snapshot_result`). Add a new tag member instead of overloading an existing one, and put input validation
   failures in the tag list too (`TH10_*_INVALID_ARGUMENT`, `TH10_*_INVALID_SESSION`).
-- **Exhaustive enum switches.** Handle every enumerator explicitly, including error tags. A `default` may reject
-  invalid runtime values but must not stand in for a declared case. Do not suppress exhaustive-switch diagnostics.
+- **Enum switches.** Omit `default` for exhaustive matches, including result tags, so GCC and Clang can diagnose
+  missing cases with `-Werror=switch`. Handle invalid runtime values after the switch when needed. Reserve
+  `default` for intentional partial matches where future members should also take the fallback.
 - **Win32 detail stays in the result or is dropped.** When a Win32 call fails, capture `GetLastError()` immediately
   into the result *before* any other call can clobber it (see `th10_open` in `src/session.c`).
 - **`bool` return plus an optional out-parameter is the internal read idiom.** `th10_read_memory` reports success and

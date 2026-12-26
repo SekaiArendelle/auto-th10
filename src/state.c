@@ -202,8 +202,6 @@ th10_screen_result th10_read_screen(th10_session *session) {
     case TH10_SCREEN_KIND_NAME_ENTRY:
         cursor_offset = SCREEN_NAME_CURSOR_OFFSET;
         break;
-    case TH10_SCREEN_KIND_UNKNOWN:
-    case TH10_SCREEN_KIND_STAGE:
     default:
         return result;
     }
@@ -262,9 +260,6 @@ th10_write_result th10_write_screen_cursor(th10_session *session, int32_t entry)
         twin_address = (uintptr_t)object + SCREEN_NAME_CURSOR_TWIN_OFFSET;
         count = SCREEN_NAME_ENTRY_CELL_COUNT;
         break;
-    case TH10_SCREEN_KIND_UNKNOWN:
-    case TH10_SCREEN_KIND_STAGE:
-    case TH10_SCREEN_KIND_PAUSE_CONFIRM:
     default:
         return (th10_write_result){.tag = TH10_WRITE_UNSUPPORTED_SCREEN};
     }

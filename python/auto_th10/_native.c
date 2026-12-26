@@ -84,20 +84,19 @@ static int raise_open_result(th10_open_result result) {
     switch (result.tag) {
         case TH10_OPEN_WINDOW_NOT_FOUND:
             PyErr_SetString(game_not_found_error, "TH10 game window not found");
-            break;
+            return -1;
         case TH10_OPEN_ENUM_WINDOWS_FAILED:
         case TH10_OPEN_GET_PROCESS_ID_FAILED:
         case TH10_OPEN_PROCESS_FAILED:
             PyErr_SetFromWindowsErr((int)result.value.win32_error.code);
-            break;
+            return -1;
         case TH10_OPEN_OUT_OF_MEMORY:
             PyErr_NoMemory();
-            break;
+            return -1;
         case TH10_OPEN_SUCCESS:
-        default:
-            PyErr_SetString(PyExc_SystemError, "invalid th10_open result");
             break;
     }
+    PyErr_SetString(PyExc_SystemError, "invalid th10_open result");
     return -1;
 }
 
@@ -105,11 +104,11 @@ static int raise_input_result(th10_input_result result) {
     switch (result.tag) {
         case TH10_INPUT_INVALID_SESSION:
             PyErr_SetString(session_closed_error, "session is closed");
-            break;
+            return -1;
         case TH10_INPUT_UNSUPPORTED_ACTION:
             PyErr_Format(PyExc_ValueError, "unsupported action bits: 0x%x",
                          result.value.unsupported_action.unsupported_bits);
-            break;
+            return -1;
         case TH10_INPUT_SEND_FAILED:
             return raise_windows_error(result.value.send_failed.win32_error,
                                        "SendInput inserted %u of %u events",
@@ -119,16 +118,15 @@ static int raise_input_result(th10_input_result result) {
             PyErr_SetString(PyExc_RuntimeError,
                             "the running game is not a verified TH10 1.00a executable "
                             "(original, th10chs, or th10cht)");
-            break;
+            return -1;
         case TH10_INPUT_BRIDGE_FAILED:
             return raise_windows_error(result.value.bridge_failed.win32_error,
                                        "background input bridge operation %u failed",
                                        (unsigned int)result.value.bridge_failed.operation);
         case TH10_INPUT_SUCCESS:
-        default:
-            PyErr_SetString(PyExc_SystemError, "invalid th10_set_input result");
             break;
     }
+    PyErr_SetString(PyExc_SystemError, "invalid th10_set_input result");
     return -1;
 }
 
@@ -136,12 +134,12 @@ static int raise_close_result(th10_close_result result) {
     switch (result.tag) {
         case TH10_CLOSE_INVALID_SESSION:
             PyErr_SetString(session_closed_error, "session is already closed");
-            break;
+            return -1;
         case TH10_CLOSE_INPUT_RELEASE_FAILED:
             return raise_input_result(result.value.input_release_failed);
         case TH10_CLOSE_HANDLE_FAILED:
             PyErr_SetFromWindowsErr((int)result.value.handle_failed.win32_error);
-            break;
+            return -1;
         case TH10_CLOSE_INPUT_AND_HANDLE_FAILED:
             return raise_windows_error(result.value.input_and_handle_failed.win32_error,
                                        "CloseHandle failed with Win32 error %u after releasing the "
@@ -149,10 +147,9 @@ static int raise_close_result(th10_close_result result) {
                                        result.value.input_and_handle_failed.win32_error,
                                        (unsigned int)result.value.input_and_handle_failed.input.tag);
         case TH10_CLOSE_SUCCESS:
-        default:
-            PyErr_SetString(PyExc_SystemError, "invalid th10_close result");
             break;
     }
+    PyErr_SetString(PyExc_SystemError, "invalid th10_close result");
     return -1;
 }
 
@@ -172,10 +169,10 @@ static int raise_snapshot_result(th10_snapshot_result result) {
             /* The binding passes its own session and its own snapshot, so this
              * can only mean the two layers disagree about the struct. */
             PyErr_SetString(PyExc_SystemError, "invalid internal snapshot argument");
-            break;
+            return -1;
         case TH10_SNAPSHOT_NOT_IN_GAME:
             PyErr_SetString(gameplay_not_active_error, "gameplay is not active");
-            break;
+            return -1;
         case TH10_SNAPSHOT_READ_FAILED:
             return raise_read_failure(&result.value.read_failed);
         case TH10_SNAPSHOT_ALLOCATION_FAILED: {
@@ -183,13 +180,12 @@ static int raise_snapshot_result(th10_snapshot_result result) {
             PyErr_Format(PyExc_MemoryError, "could not grow %s array to %zu elements of %zu bytes",
                          name, result.value.allocation_failed.requested_capacity,
                          result.value.allocation_failed.element_size);
-            break;
+            return -1;
         }
         case TH10_SNAPSHOT_SUCCESS:
-        default:
-            PyErr_SetString(PyExc_SystemError, "invalid th10_read_snapshot result");
             break;
     }
+    PyErr_SetString(PyExc_SystemError, "invalid th10_read_snapshot result");
     return -1;
 }
 
@@ -200,27 +196,26 @@ static int raise_write_result(th10_write_result result) {
              * mapping here: the tag means "no usable session", not "the binding
              * and the core disagree". */
             PyErr_SetString(session_closed_error, "session is closed");
-            break;
+            return -1;
         case TH10_WRITE_UNSUPPORTED_SCREEN:
             /* A stage keeps no cursor, and neither does a screen this binding has
              * not measured: there is nothing here to move, and saying so is not an
              * error in the caller's arguments. */
             PyErr_SetString(PyExc_RuntimeError, "the screen the game is driving keeps no cursor");
-            break;
+            return -1;
         case TH10_WRITE_INVALID_ARGUMENT:
             PyErr_Format(PyExc_ValueError, "entry %d is outside the cursor's range 0..%d",
                          (int)result.value.invalid_argument.entry,
                          (int)result.value.invalid_argument.count - 1);
-            break;
+            return -1;
         case TH10_WRITE_READ_FAILED:
             return raise_read_failure(&result.value.read_failed);
         case TH10_WRITE_FAILED:
             return raise_write_failure(&result.value.write_failed);
         case TH10_WRITE_SUCCESS:
-        default:
-            PyErr_SetString(PyExc_SystemError, "invalid th10_write_screen_cursor result");
             break;
     }
+    PyErr_SetString(PyExc_SystemError, "invalid th10_write_screen_cursor result");
     return -1;
 }
 
@@ -231,14 +226,13 @@ static int raise_frames_result(th10_frames_result result) {
              * mapping here: the tag means "no usable session", not "the binding
              * and the core disagree". */
             PyErr_SetString(session_closed_error, "session is closed");
-            break;
+            return -1;
         case TH10_FRAMES_READ_FAILED:
             return raise_read_failure(&result.value.read_failed);
         case TH10_FRAMES_SUCCESS:
-        default:
-            PyErr_SetString(PyExc_SystemError, "invalid th10_read_stage_frames result");
             break;
     }
+    PyErr_SetString(PyExc_SystemError, "invalid th10_read_stage_frames result");
     return -1;
 }
 
@@ -274,34 +268,33 @@ static int raise_capture_result(th10_capture_result result, PyObject *path) {
     switch (result.tag) {
         case TH10_CAPTURE_INVALID_ARGUMENT:
             PyErr_SetString(PyExc_ValueError, "capture needs a path and an open game window");
-            break;
+            return -1;
         case TH10_CAPTURE_PRINT_WINDOW_FAILED:
             if (result.win32_error == 0) {
                 PyErr_SetString(PyExc_RuntimeError, "PrintWindow could not render the game window");
             } else {
                 PyErr_SetFromWindowsErr((int)result.win32_error);
             }
-            break;
+            return -1;
         case TH10_CAPTURE_CLIENT_RECT_FAILED:
             if (result.win32_error == 0) {
                 PyErr_SetString(PyExc_RuntimeError, "the game window client area is empty");
             } else {
                 PyErr_SetFromWindowsErr((int)result.win32_error);
             }
-            break;
+            return -1;
         case TH10_CAPTURE_CREATE_DC_FAILED:
         case TH10_CAPTURE_CREATE_BITMAP_FAILED:
             PyErr_SetFromWindowsErr((int)result.win32_error);
-            break;
+            return -1;
         case TH10_CAPTURE_FILE_OPEN_FAILED:
             return raise_file_error(result.win32_error, path, "opened");
         case TH10_CAPTURE_FILE_WRITE_FAILED:
             return raise_file_error(result.win32_error, path, "written");
         case TH10_CAPTURE_SUCCESS:
-        default:
-            PyErr_SetString(PyExc_SystemError, "invalid th10_capture result");
             break;
     }
+    PyErr_SetString(PyExc_SystemError, "invalid th10_capture result");
     return -1;
 }
 
@@ -376,19 +369,18 @@ static int raise_focus_result(th10_focus_result result) {
     switch (result.tag) {
         case TH10_FOCUS_INVALID_SESSION:
             PyErr_SetString(session_closed_error, "session is closed");
-            break;
+            return -1;
         case TH10_FOCUS_PERMISSION_AND_SET_REJECTED:
             return raise_windows_error(result.value.permission_and_set_rejected.win32_error,
                                        "AllowSetForegroundWindow failed and Windows rejected the "
                                        "foreground-window request");
         case TH10_FOCUS_REJECTED:
             PyErr_SetString(PyExc_RuntimeError, "Windows rejected the foreground-window request");
-            break;
+            return -1;
         case TH10_FOCUS_SUCCESS:
-        default:
-            PyErr_SetString(PyExc_SystemError, "invalid th10_focus result");
             break;
     }
+    PyErr_SetString(PyExc_SystemError, "invalid th10_focus result");
     return -1;
 }
 
@@ -617,14 +609,13 @@ static int raise_screen_result(th10_screen_result result) {
              * mapping here: the tag means "no usable session", not "the binding
              * and the core disagree". */
             PyErr_SetString(session_closed_error, "session is closed");
-            break;
+            return -1;
         case TH10_SCREEN_READ_FAILED:
             return raise_read_failure(&result.value.read_failed);
         case TH10_SCREEN_SUCCESS:
-        default:
-            PyErr_SetString(PyExc_SystemError, "invalid th10_read_screen result");
             break;
     }
+    PyErr_SetString(PyExc_SystemError, "invalid th10_read_screen result");
     return -1;
 }
 

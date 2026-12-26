@@ -10,12 +10,9 @@ option(AUTO_TH10_BUILD_PYTHON "Build the CPython extension" ON)
 option(AUTO_TH10_BUILD_TESTS "Build C tests" ON)
 option(AUTO_TH10_BUILD_TOOLS "Build the th10ctl command line driver" ON)
 
-# A default arm can reject invalid runtime values, but must not hide a new tag.
-if(MSVC)
-    # Both diagnostics are off by default, even at /W4.
-    add_compile_options(/w14061 /w14062 /we4061 /we4062)
-else()
-    add_compile_options(-Werror=switch -Werror=switch-enum)
+# Exhaustive enum switches omit default; partial matches opt out explicitly.
+if(CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    add_compile_options(-Werror=switch)
 endif()
 
 add_library(th10_core STATIC

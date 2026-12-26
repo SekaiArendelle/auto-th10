@@ -763,12 +763,12 @@ static bool report_write_failure(th10_write_result result, bool json) {
     switch (result.tag) {
     case TH10_WRITE_UNSUPPORTED_SCREEN:
         fputs("screen failed: the screen the game is driving keeps no cursor\n", stderr);
-        break;
+        return false;
     case TH10_WRITE_INVALID_ARGUMENT:
         fprintf(stderr, "screen failed: entry %d is outside the cursor's range 0..%d\n",
                 (int)result.value.invalid_argument.entry,
                 (int)result.value.invalid_argument.count - 1);
-        break;
+        return false;
     case TH10_WRITE_READ_FAILED:
         return report_read_failure("screen", &result.value.read_failed, json);
     case TH10_WRITE_FAILED:
@@ -778,13 +778,12 @@ static bool report_write_failure(th10_write_result result, bool json) {
                 (unsigned long long)result.value.write_failed.address,
                 result.value.write_failed.requested_size, result.value.write_failed.bytes_written,
                 (unsigned long)result.value.write_failed.win32_error);
-        break;
+        return false;
     case TH10_WRITE_INVALID_SESSION:
     case TH10_WRITE_SUCCESS:
-    default:
-        fputs("screen failed: invalid session or result\n", stderr);
         break;
     }
+    fputs("screen failed: invalid session or result\n", stderr);
     return false;
 }
 
@@ -816,20 +815,20 @@ static bool command_screen(th10_session *session, const char *cursor_text, bool 
     result = th10_read_screen(session);
     switch (result.tag) {
     case TH10_SCREEN_SUCCESS:
-        break;
+        screen = screen_kind_name(result.value.state.kind);
+        if (json) {
+            printf("{\"screen\":\"%s\",\"cursor\":%d}\n", screen, (int)result.value.state.cursor);
+        }
+        else {
+            printf("screen: %s cursor=%d\n", screen, (int)result.value.state.cursor);
+        }
+        return true;
     case TH10_SCREEN_READ_FAILED:
         return report_read_failure("screen", &result.value.read_failed, json);
     case TH10_SCREEN_INVALID_SESSION:
-    default:
-        return report_read_failure("screen", NULL, json);
+        break;
     }
-    screen = screen_kind_name(result.value.state.kind);
-    if (json) {
-        printf("{\"screen\":\"%s\",\"cursor\":%d}\n", screen, (int)result.value.state.cursor);
-    } else {
-        printf("screen: %s cursor=%d\n", screen, (int)result.value.state.cursor);
-    }
-    return true;
+    return report_read_failure("screen", NULL, json);
 }
 
 /* Reports the stage frame counter, the game's own clock: it advances while a
@@ -843,20 +842,20 @@ static bool command_frames(th10_session *session, bool json) {
     result = th10_read_stage_frames(session);
     switch (result.tag) {
     case TH10_FRAMES_SUCCESS:
-        break;
+        frames = result.value.frames;
+        if (json) {
+            printf("{\"frames\":%lu}\n", (unsigned long)frames);
+        }
+        else {
+            printf("frames: %lu\n", (unsigned long)frames);
+        }
+        return true;
     case TH10_FRAMES_READ_FAILED:
         return report_read_failure("frames", &result.value.read_failed, json);
     case TH10_FRAMES_INVALID_SESSION:
-    default:
-        return report_read_failure("frames", NULL, json);
+        break;
     }
-    frames = result.value.frames;
-    if (json) {
-        printf("{\"frames\":%lu}\n", (unsigned long)frames);
-    } else {
-        printf("frames: %lu\n", (unsigned long)frames);
-    }
-    return true;
+    return report_read_failure("frames", NULL, json);
 }
 
 static bool command_info(bool json) {
