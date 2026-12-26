@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <wincrypt.h>
 
+#include "keyboard.h"
 #include "snapshot.h"
 
 typedef struct {
@@ -128,9 +129,13 @@ static bool ensure_open(py_th11_session *self) {
     return true;
 }
 
-/* TH11 polls GetKeyboardState on its window thread. Share only that background
- * queue, never the foreground application's queue. WM_ACTIVATEAPP enables game
- * polling without activating the actual window. No desktop keystrokes. */
+/* Only attach to the verified game thread. WM_ACTIVATEAPP controls TH11's
+ * own polling flag; it does not move the foreground window. */
+/* Do not leave a synthetic deactivation queued behind a real activation. */
+static bool notify_polling(HWND window, bool enabled) {
+    return SendMessageTimeoutW(window, WM_ACTIVATEAPP, enabled, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, NULL) != 0;
+}
+
 static bool release_input(py_th11_session *self) {
     bool ok = true;
     if (self->owner != 0) {
@@ -141,9 +146,12 @@ static bool release_input(py_th11_session *self) {
             return false; /* Keep the lease and thread IDs for a close retry. */
         }
         self->owner = 0;
-        if (owns_window(self->process, self->window) && GetForegroundWindow() != self->window &&
-            !PostMessageW(self->window, WM_ACTIVATEAPP, FALSE, 0)) {
-            ok = false;
+        if (owns_window(self->process, self->window) && !game_is_foreground(self->target)) {
+            ok = notify_polling(self->window, false);
+            /* A real activation may have raced the bounded send. */
+            if (GetForegroundWindow() == self->window && owns_window(self->process, self->window)) {
+                ok = notify_polling(self->window, true);
+            }
         }
     }
     if (self->lease != NULL) {
@@ -153,16 +161,41 @@ static bool release_input(py_th11_session *self) {
     return ok;
 }
 
-static bool background(py_th11_session *self) {
+static bool update_keyboard(py_th11_session *self, unsigned mask) {
     HWND active = GetForegroundWindow();
-    return active && active != self->window && !IsIconic(self->window) && owns_window(self->process, self->window) &&
-           GetWindowThreadProcessId(active, NULL) != GetCurrentThreadId() &&
-           GetWindowThreadProcessId(active, NULL) != self->target;
+    DWORD thread = active ? GetWindowThreadProcessId(active, NULL) : 0;
+    BYTE keys[256];
+    bool polling;
+    if (!owns_window(self->process, self->window) || !IsWindowVisible(self->window) || IsIconic(self->window) ||
+        GetWindowThreadProcessId(self->window, NULL) != self->target ||
+        !queue_allowed(self->owner, self->target, thread, active == self->window)) {
+        PyErr_SetString(PyExc_RuntimeError, "TH11 window or input queue unavailable");
+        return false;
+    }
+    if (!th11_keyboard_state(self->process, &polling)) {
+        return false;
+    }
+    /* Recover a focus loss or a stale deactivation in either focus state. */
+    if (!polling && !notify_polling(self->window, true)) {
+        PyErr_SetString(PyExc_RuntimeError, "TH11 keyboard activation failed");
+        return false;
+    }
+    if (!GetKeyboardState(keys)) {
+        PyErr_SetFromWindowsErr(0);
+        return false;
+    }
+    apply_action(keys, mask);
+    if (!SetKeyboardState(keys)) {
+        PyErr_SetFromWindowsErr(0);
+        return false;
+    }
+    return true;
 }
 
 static PyObject *session_start(py_th11_session *self, PyObject *ignored) {
     MSG msg;
-    BYTE keys[256] = {0};
+    bool polling;
+    HWND active = GetForegroundWindow();
     DWORD owner = GetCurrentThreadId();
     (void)ignored;
     if (!ensure_open(self))
@@ -170,8 +203,12 @@ static PyObject *session_start(py_th11_session *self, PyObject *ignored) {
     if (self->owner != 0)
         return PyErr_Format(PyExc_RuntimeError, "Input already active");
     self->target = GetWindowThreadProcessId(self->window, NULL);
-    if (!background(self) || !th11_keyboard_supported(self->process)) {
-        return PyErr_Format(PyExc_RuntimeError, "TH11 requires a visible background window and keyboard polling");
+    if (!owns_window(self->process, self->window) || IsIconic(self->window) || !active ||
+        !queue_allowed(owner, self->target, GetWindowThreadProcessId(active, NULL), active == self->window)) {
+        return PyErr_Format(PyExc_RuntimeError, "TH11 requires an available, non-minimized window");
+    }
+    if (!th11_keyboard_state(self->process, &polling)) {
+        return NULL;
     }
     self->lease = CreateMutexW(NULL, FALSE, L"Local\\auto_th11_keyboard");
     if (!self->lease || GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -186,17 +223,14 @@ static PyObject *session_start(py_th11_session *self, PyObject *ignored) {
         return PyErr_SetFromWindowsErr((int)error);
     }
     self->owner = owner;
-    if (!background(self) || !SetKeyboardState(keys) || !PostMessageW(self->window, WM_ACTIVATEAPP, TRUE, 0)) {
+    if (!update_keyboard(self, 0)) {
         release_input(self);
-        return PyErr_Format(PyExc_RuntimeError, "Could not enable TH11 background keyboard");
+        return NULL;
     }
     Py_RETURN_NONE;
 }
 
-static const BYTE KEY_CODES[] = {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, 'Z', VK_SHIFT, 'X', VK_ESCAPE};
-
 static PyObject *session_set_input(py_th11_session *self, PyObject *argument) {
-    BYTE keys[256] = {0};
     long mask;
     if (!ensure_open(self))
         return NULL;
@@ -206,15 +240,12 @@ static PyObject *session_set_input(py_th11_session *self, PyObject *argument) {
     if (mask < 0 || mask >= (1L << ARRAYSIZE(KEY_CODES))) {
         return PyErr_Format(PyExc_ValueError, "Unsupported Action mask");
     }
-    if (self->owner != GetCurrentThreadId() || !background(self)) {
-        return PyErr_Format(PyExc_RuntimeError, "TH11 background input is not active on this thread");
+    if (self->owner != GetCurrentThreadId()) {
+        return PyErr_Format(PyExc_RuntimeError, "TH11 input is not active on this thread");
     }
-    for (unsigned j = 0; j < ARRAYSIZE(KEY_CODES); ++j) {
-        if (mask & (1L << j))
-            keys[KEY_CODES[j]] = 0x80;
+    if (!update_keyboard(self, (unsigned)mask)) {
+        return NULL;
     }
-    if (!SetKeyboardState(keys))
-        return PyErr_SetFromWindowsErr(0);
     Py_RETURN_NONE;
 }
 
@@ -284,10 +315,10 @@ static void session_dealloc(py_th11_session *self) {
 
 static PyMethodDef session_methods[] = {
     {"close", (PyCFunction)session_close, METH_NOARGS, "Release held keys and close the process."},
-    {"start", (PyCFunction)session_start, METH_NOARGS, "Attach background keyboard."},
-    {"stop", (PyCFunction)session_stop, METH_NOARGS, "Release and detach background keyboard."},
+    {"start", (PyCFunction)session_start, METH_NOARGS, "Attach the TH11 keyboard queue."},
+    {"stop", (PyCFunction)session_stop, METH_NOARGS, "Detach the TH11 keyboard queue."},
     {"status", (PyCFunction)session_status, METH_NOARGS, "Read clock, pause state, cursor and lives."},
-    {"set_input", (PyCFunction)session_set_input, METH_O, "Set the background Action mask."},
+    {"set_input", (PyCFunction)session_set_input, METH_O, "Set the TH11 Action mask."},
     {"snapshot", (PyCFunction)session_snapshot, METH_NOARGS, "Read a game snapshot."},
     {NULL, NULL, 0, NULL},
 };

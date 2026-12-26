@@ -263,8 +263,8 @@ pixi run python -m training.evaluate_model --checkpoint runs/policy/latest.pt
 Scripted play defaults to TH10. Collection, training and model evaluation remain
 TH10-only. For experimental TH11 scripted play use the original windowed 1.00a
 `th11.exe` (not a localized executable), with keyboard polling, not DirectInput.
-Enter a stage manually, pause with **Return to Game** selected and switch to
-another application without minimizing the game. Run one command at a time:
+Enter a stage manually, pause with **Return to Game** selected and leave the
+window unminimized. Run one command at a time:
 
 ```powershell
 pixi run ctl11 snapshot
@@ -274,7 +274,10 @@ pixi run play --game th11 --policy evasive --max-steps 30
 
 The snapshot command is read-only. Both control commands share a thread-local
 keyboard queue with TH11, without switching focus, sending desktop keystrokes
-or writing game memory. Keep TH11 in the background until the command returns.
+or writing game memory. TH11 can be foreground for viewing. Unlike the TH10
+bridge this does not isolate physical input: avoid pressing gameplay keys or
+using a controller while watching. Switching away may still pause the game;
+the backend requests polling again but never auto-resumes an unexpected menu.
 A limited run requests pause on exit; if control is lost, check the game before
 retrying. There is no foreground fallback. One episode only; no menu restart.
 The smoke test covers Easy stage 1, not all enemy/item states or endings.

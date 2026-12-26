@@ -1,4 +1,4 @@
-"""Original TH11 1.00a, windowed in the background."""
+"""Original TH11 1.00a, windowed with keyboard polling."""
 
 import time
 from dataclasses import dataclass
@@ -72,7 +72,7 @@ def snapshot(session: _native.Session) -> Frame:
 
 
 class Th11Env:
-    """One manually entered stage. Use from one thread, with the game in the background."""
+    """One manually entered stage. Use from one thread, with the game unminimized."""
 
     def __init__(self) -> None:
         self._session = _native.Session()
@@ -156,7 +156,9 @@ class Th11Env:
         try:
             if action & Action.ESCAPE:
                 raise ValueError("Escape is reserved for environment control")
-            deadline = time.monotonic() + 1.0
+            started = time.monotonic()
+            deadline = started + 1.0
+            refresh = started + 0.05
             state = status(session)
             if state.clock < previous.clock:
                 raise RuntimeError("TH11 stage changed")
@@ -166,8 +168,14 @@ class Th11Env:
                 try:
                     session.set_input(action)
                     while state.playing and state.clock <= pressed_at:
-                        if time.monotonic() >= deadline or state.clock < pressed_at:
+                        now = time.monotonic()
+                        if now >= deadline or state.clock < pressed_at:
                             raise TimeoutError("TH11 stage clock stalled or reset")
+                        # A focus change may disable polling during the hold. Retry only
+                        # on a stalled clock, never toggle an unexpected pause menu.
+                        if now >= refresh:
+                            session.set_input(action)
+                            refresh = now + 0.05
                         time.sleep(0.001)
                         state = status(session)
                 finally:

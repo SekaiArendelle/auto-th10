@@ -70,6 +70,25 @@ class Th11Tests(unittest.TestCase):
                 wait.assert_called_once()
             self.assertEqual(transition.frames, 5)
 
+    def test_stalled_hold_refreshes_polling(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        with Th11Env() as env:
+            env.reset()
+            attempts = 0
+
+            def stall_once(action: Action) -> None:
+                nonlocal attempts
+                if action == Action.LEFT:
+                    attempts += 1
+                    if attempts == 1:
+                        return
+                self.apply(action)
+
+            self.session.set_input.side_effect = stall_once
+            with patch("auto_th11.time.monotonic", side_effect=[0, 0.01, 0.06]):
+                self.assertEqual(env.step(Action.LEFT).frames, 3)
+            self.assertEqual(attempts, 2)
+
     def test_close_can_retry_detach(self) -> None:
         self.session.set_input.side_effect = self.apply
         env = Th11Env()

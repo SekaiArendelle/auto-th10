@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include <windows.h>
 
-bool th11_keyboard_supported(HANDLE process);
+bool th11_keyboard_state(HANDLE process, bool *polling);
 PyObject *th11_status(HANDLE process);
 PyObject *th11_snapshot(HANDLE process);
 

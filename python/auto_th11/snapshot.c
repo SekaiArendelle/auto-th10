@@ -15,6 +15,9 @@ enum {
     /* 0x4576d3 branches away from GetKeyboardState on bit 10. Clear in the
      * live build where queue-local Down / Up changed the paused cursor. */
     INPUT_FLAGS = 0x4c3810,
+    /* Ghidra: the stage poll checks this before reading the keyboard.
+     * Live paused test: 0 -> 1 on WM_ACTIVATEAPP, then 0 after detach. */
+    KEYBOARD_ACTIVE = 0x4c3d94,
     /* 0x42c9f2 cursor moved 0->1->0. +4 was 3 on pause, 0 while moving. */
     MENU = 0x4a8eb0,
     MENU_STATE = 4,
@@ -76,9 +79,17 @@ static bool object(HANDLE process, uintptr_t address, uint32_t *value) {
     return false;
 }
 
-bool th11_keyboard_supported(HANDLE process) {
-    uint32_t flags;
-    return ReadProcessMemory(process, (const void *)INPUT_FLAGS, &flags, sizeof(flags), NULL) && !(flags & 0x400);
+bool th11_keyboard_state(HANDLE process, bool *polling) {
+    uint32_t flags, active;
+    if (!READ(INPUT_FLAGS, flags) || !READ(KEYBOARD_ACTIVE, active)) {
+        return false;
+    }
+    if (flags & 0x400) {
+        PyErr_SetString(PyExc_RuntimeError, "TH11 requires keyboard polling, not DirectInput");
+        return false;
+    }
+    *polling = active != 0;
+    return true;
 }
 
 PyObject *th11_status(HANDLE process) {
