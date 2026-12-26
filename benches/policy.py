@@ -1,0 +1,52 @@
+"""Compare policy latency on identical bullet positions with different velocities."""
+
+import math
+import statistics
+import time
+
+from auto_th10 import EnemyBullet, Observation, Point, Rect, Snapshot
+from training import dodging
+from training.policy import EvasivePolicy
+
+
+def scene(*, translating: bool) -> Observation:
+    bullets = []
+    for row in range(5):
+        for column in range(5):
+            cx, cy = (column - 2) * 65, 80 + row * 64
+            for i in range(48):
+                angle = math.tau * i / 48
+                x, y = math.cos(angle), math.sin(angle)
+                # Distinct group velocities keep adjacent rings separable.
+                dx, dy = ((column - 2) * 0.4, 1 + row * 0.25) if translating else (2 * x, 2 * y)
+                bullets.append(EnemyBullet(cx + 48 * x, cy + 48 * y, 4, 4, dx, dy))
+    return Observation(Snapshot(
+        player=Point(0, 396), score=0, power=60, lives=2, game_over=False,
+        enemies=(Rect(0, 224, 32, 32),), enemy_bullets=tuple(bullets),
+        enemy_lasers=(), resources=(),
+    ))
+
+
+def benchmark(name: str, *, translating: bool) -> None:
+    policy = EvasivePolicy()
+    observation = scene(translating=translating)
+    target = dodging.ring_target(observation.snapshot, policy.horizon)
+    if (target is not None) != translating:
+        raise RuntimeError(f"{name}: unexpected ring detection; check the benchmark fixture")
+
+    # Reuse one decision point without advancing cooldowns or held input.
+    for _ in range(10):
+        policy.recommend(observation)
+    samples = []
+    for _ in range(200):
+        start = time.perf_counter_ns()
+        policy.recommend(observation)
+        samples.append((time.perf_counter_ns() - start) / 1_000_000)
+    p95 = statistics.quantiles(samples, n=20, method="inclusive")[-1]
+    print(f"{name} ({len(observation.snapshot.enemy_bullets)} bullets): "
+          f"median {statistics.median(samples):.3f} ms, p95 {p95:.3f} ms")
+
+
+if __name__ == "__main__":
+    benchmark("radial bursts", translating=False)
+    benchmark("translating rings", translating=True)

@@ -230,6 +230,15 @@ observations with unique, unchanged angles and matching sizes, accounting for
 elapsed frames. Two Extra volleys moved about six pixels per frame. Unmatched
 beams stay static; the width and endpoints remain reference assumptions.
 
+### Measuring decision latency
+
+Run `pixi run bench-policy` without a game. It compares radial bursts and
+translating rings at the same 1,200 synthetic bullet positions, checks which
+path is selected, then reports median and p95 latency over 200 warmed-up
+`recommend()` calls per scene. Compare runs on the same machine under similar
+load. This excludes snapshot acquisition, input, and waiting for the stage
+clock; it measures neither end-to-end frame time nor survival.
+
 ## Running the agent
 
 These entry points require a [verified TH10 executable](../README.md#manual-testing)

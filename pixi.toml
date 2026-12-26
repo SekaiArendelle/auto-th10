@@ -33,5 +33,6 @@ configure-release = "cmake --preset release --fresh"
 build-release = { cmd = "cmake --build --preset release", depends-on = ["configure-release"] }
 test-python = ".pixi/envs/default/python.exe -m unittest discover -s tests/python -v"
 test-training = ".pixi/envs/default/python.exe -m unittest discover -s tests/python -p \"test_rl_*.py\" -v"
+bench-policy = ".pixi/envs/default/python.exe -m benches.policy"
 tensorboard = "tensorboard"
 test = { depends-on = ["test-c", "test-python"] }
