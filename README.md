@@ -2,17 +2,29 @@
 
 [![CI](https://github.com/SekaiArendelle/auto-th10/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SekaiArendelle/auto-th10/actions/workflows/ci.yml)
 
-An experimental project for reading and controlling *Touhou Shin Giant Youma* (東方風神録) via Win32 API. The project consists of a pure C core, a Python C API extension module, and subsequent data collection and model training code.
+Win32 observation and control for TH10 (東方風神録) and experimental TH11 (東方地霊殿).
+Each game has an independent C17 library and CPython extension. The Python adapters
+project native frames into the shared `auto_th.Observation` used by scripted policies.
 
 ## Directory Structure
 
 ```text
-include/auto_th10/  Public C API
-src/                Win32 process, memory, and input implementation
-python/auto_th10/   Python extension and higher-level interface
+include/auto_th10/  Public TH10 C API (th10_core)
+include/auto_th11/  Public TH11 C API (th11_core)
+src/th10/           TH10 process, memory, state and input
+src/th11/           TH11 process, memory, state and input
+src/common/         Private storage helpers, not a cross-game API
+python/auto_th10/   TH10 binding and environment
+python/auto_th11/   TH11 binding, native records, projection and environment
+python/auto_th/     Shared policy types and environment protocol
 training/           Data collection, training, and evaluation entry points
 tests/              C and Python tests
 ```
+
+C clients include [auto_th10.h](include/auto_th10/auto_th10.h) or
+[auto_th11.h](include/auto_th11/auto_th11.h) and link only the matching target.
+Neither library requires Python. See [C-only builds](tests/README.md) and
+[scripted TH11 play](training/README.md#running-the-agent).
 
 ## Building
 

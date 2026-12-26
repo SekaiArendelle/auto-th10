@@ -12,10 +12,11 @@ class Th11Tests(unittest.TestCase):
         self.session.status.return_value = (10, 3, 0, 1, 1)
         self.session.snapshot.return_value = (
             3617, 24, 80, 20, 184, 400, 576, 256, (1, 54, 0, 0, 0),
-            [(1, 2, 10, 10, 5)], [(3, 4, 4, 4, 1, 2, False)], [(1, 2, 1), (4, 5, 99)], [],
+            [(1, 2, 10, 10, 1, 5, 0, 0)], [(3, 4, 4, 4, 1, 2, False, 2)],
+            [(1, 2, 1), (4, 5, 99)], [],
         )
         self.enterContext(patch("auto_th11._native.Session", return_value=self.session))
-        self.enterContext(patch("auto_th11.time.sleep"))
+        self.enterContext(patch("auto_th11.env.time.sleep"))
 
     def test_projection(self) -> None:
         view = snapshot(self.session).to_observation()
@@ -30,10 +31,18 @@ class Th11Tests(unittest.TestCase):
 
     def test_contact_and_bullet_shapes_survive_projection(self) -> None:
         targets, bullets, _, beams = self.session.snapshot.return_value[-4:]
-        targets[:] = [(0, 30, 40, 40, 8), (1, 2, 24, 24, None), (3, 4, 24, 24)]
-        bullets.append((1, 2, 28, 28, 0, 3, True))
-        beams.append((0, 0, 2, 360, 1.57, False))
-        view = snapshot(self.session).view
+        targets[:] = [
+            (0, 30, 40, 40, 1, 8, 0, 0), (1, 2, 24, 24, 0, 0, 0x400002, 7), (3, 4, 24, 24, 2, 0, 0, 0),
+        ]
+        bullets.append((1, 2, 28, 28, 0, 3, True, 0x12))
+        beams.append((0, 0, 2, 360, 1.57, 3))
+        frame = snapshot(self.session)
+        view = frame.view
+        targets.clear()
+        self.assertEqual(frame.raw.targets[1].flags, 0x400002)
+        self.assertEqual(frame.raw.targets[1].contact_timer, 7)
+        self.assertEqual(frame.raw.bullets[1].flags, 0x12)
+        self.assertEqual(frame.raw.beams[0].phase, 3)
         self.assertEqual(view.enemies, (
             ContactEnemy(0, 30, 40, 40, 8), ContactEnemy(1, 2, 24, 24, None), Rect(3, 4, 24, 24),
         ))
@@ -58,12 +67,23 @@ class Th11Tests(unittest.TestCase):
     def test_opposing_stage_three_lasers_keep_current_length_and_direction(self) -> None:
         self.assertEqual(snapshot(self.session).view.enemy_lasers, ())
         self.session.snapshot.return_value[-1].extend([
-            (-76.9, 114.66, 12, 7.875, math.pi), (-76.9, 114.66, 12, 7.875, 0),
+            (-76.9, 114.66, 12, 7.875, math.pi, None), (-76.9, 114.66, 12, 7.875, 0, None),
         ])
         self.assertEqual(snapshot(self.session).to_observation().enemy_lasers, (
             EnemyLaser(x=-76.9, y=114.66, width=12, height=7.875, radian=math.pi),
             EnemyLaser(x=-76.9, y=114.66, width=12, height=7.875, radian=0),
         ))
+
+    def test_only_wide_timed_beams_change_width(self) -> None:
+        self.session.snapshot.return_value[-1].extend([
+            (0, 0, 56, 100, 0, None), (0, 0, 32, 100, 0, 2),
+            (0, 0, 56, 100, 0, 2), (0, 0, 40, 100, 0, 3),
+        ])
+        frame = snapshot(self.session)
+        self.assertEqual([b.raw_width for b in frame.raw.beams], [56, 32, 56, 40])
+        self.assertEqual([(b.width, b.active) for b in frame.view.enemy_lasers], [
+            (56, True), (32, True), (64, True), (42.66666793823242, False),
+        ])
 
     def test_pickup_effects_follow_collection_handlers(self) -> None:
         items = self.session.snapshot.return_value[-2]
@@ -163,7 +183,7 @@ class Th11Tests(unittest.TestCase):
         with Th11Env() as env:
             env.reset()
             self.session.status.return_value = (12, 0, 0, 1, 1)
-            with patch("auto_th11.time.sleep") as wait:
+            with patch("auto_th11.env.time.sleep") as wait:
                 transition = env.step(Action.LEFT)
                 wait.assert_called_once()
             self.assertEqual(transition.frames, 5)
@@ -243,7 +263,7 @@ class Th11Tests(unittest.TestCase):
             env.reset()
             self.session.set_input.reset_mock()
             self.session.status.return_value = (30, 0, 0, 2, 4)
-            with patch("auto_th11.time.sleep", side_effect=KeyboardInterrupt):
+            with patch("auto_th11.env.time.sleep", side_effect=KeyboardInterrupt):
                 with self.assertRaises(KeyboardInterrupt) as caught:
                     env.step(Action.LEFT)
             self.assertFalse(getattr(caught.exception, "__notes__", ()))
@@ -279,7 +299,7 @@ class Th11Tests(unittest.TestCase):
             env.reset()
             self.session.set_input.reset_mock()
             self.session.status.return_value = (0, 0, 0, 1, 1)
-            with patch("auto_th11.time.monotonic", side_effect=[0, 0, 11]):
+            with patch("auto_th11.env.time.monotonic", side_effect=[0, 0, 11]):
                 with self.assertRaisesRegex(TimeoutError, "stage transition timed out"):
                     env.step(Action.SHOOT)
             self.session.set_input.assert_called_once_with(Action.NONE)
@@ -306,7 +326,7 @@ class Th11Tests(unittest.TestCase):
         self.session.set_input.side_effect = self.apply
         with Th11Env() as env:
             env.reset()
-            with patch("auto_th11.time.monotonic", side_effect=[0, 0.01, 1, 1, 1]):
+            with patch("auto_th11.env.time.monotonic", side_effect=[0, 0.01, 1, 1, 1]):
                 with self.assertRaisesRegex(TimeoutError, "stalled.*clock=10"):
                     env.step(Action.SHOOT)
             self.session.stop.assert_called_once()
@@ -327,9 +347,24 @@ class Th11Tests(unittest.TestCase):
                 self.apply(action)
 
             self.session.set_input.side_effect = stall_once
-            with patch("auto_th11.time.monotonic", side_effect=[0, 0.01, 0.06]):
+            with patch("auto_th11.env.time.monotonic", side_effect=[0, 0.01, 0.06]):
                 self.assertEqual(env.step(Action.LEFT).frames, 3)
             self.assertEqual(attempts, 2)
+
+    def test_failed_start_retries_detach_without_input(self) -> None:
+        self.session.start.side_effect = RuntimeError("Failed to detach TH11 input")
+        self.session.stop.side_effect = [RuntimeError("retry failed"), None]
+        with Th11Env() as env:
+            with self.assertRaisesRegex(RuntimeError, "Failed to detach") as caught:
+                env.reset()
+            self.session.stop.assert_called_once_with()
+            self.session.set_input.assert_not_called()
+            self.assertIn("retry failed", caught.exception.__notes__[0])
+            with self.assertRaisesRegex(RuntimeError, "already active"):
+                env.reset()
+            env.stop()
+            self.assertEqual(self.session.stop.call_count, 2)
+            self.session.set_input.assert_not_called()
 
     def test_close_can_retry_detach(self) -> None:
         self.session.set_input.side_effect = self.apply

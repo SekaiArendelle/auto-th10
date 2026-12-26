@@ -1,4 +1,5 @@
-#include "snapshot.h"
+#include "internal.h"
+#include "../common/snapshot_array.h"
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -99,7 +100,6 @@ enum {
      * Only 4 and 2 test collisions; keep 3 for advance warning. */
     TIMED_LINE_VTABLE = 0x494abc,
     TIMED_PHASE = 0x0c,
-    TIMED_WARNING = 3,
     TIMED_FADING = 5,
     LINE_ORIGIN = 0x3c,
     LINE_ANGLE = 0x54,
@@ -107,92 +107,104 @@ enum {
     LINE_WIDTH = 0x5c,
 };
 
-static bool sample(HANDLE process, uintptr_t address, void *out, size_t count) {
-    if (!ReadProcessMemory(process, (const void *)address, out, count, NULL)) {
-        DWORD error = GetLastError();
-        PyErr_SetFromWindowsErr((int)error);
-        return false;
-    }
-    return true;
+TH_DEFINE_APPEND(append_enemy, th11_enemy_array, th11_enemy)
+TH_DEFINE_APPEND(append_bullet, th11_bullet_array, th11_bullet)
+TH_DEFINE_APPEND(append_item, th11_item_array, th11_item)
+TH_DEFINE_APPEND(append_laser, th11_laser_array, th11_laser)
+
+void th11_snapshot_init(th11_snapshot *snapshot) {
+    *snapshot = (th11_snapshot){0};
 }
 
-#define READ(addr, var) sample(process, (addr), &(var), sizeof(var))
+void th11_snapshot_clear(th11_snapshot *snapshot) {
+    *snapshot = (th11_snapshot){
+        .enemies = {.data = snapshot->enemies.data, .capacity = snapshot->enemies.capacity},
+        .bullets = {.data = snapshot->bullets.data, .capacity = snapshot->bullets.capacity},
+        .items = {.data = snapshot->items.data, .capacity = snapshot->items.capacity},
+        .lasers = {.data = snapshot->lasers.data, .capacity = snapshot->lasers.capacity},
+    };
+}
 
-static bool object(HANDLE process, uintptr_t address, uint32_t *value) {
+void th11_snapshot_destroy(th11_snapshot *snapshot) {
+    free(snapshot->enemies.data);
+    free(snapshot->bullets.data);
+    free(snapshot->items.data);
+    free(snapshot->lasers.data);
+    th11_snapshot_init(snapshot);
+}
+
+static bool fail(th11_result *failure, th11_result_tag tag) {
+    *failure = (th11_result){.tag = tag};
+    return false;
+}
+
+static bool invalid(th11_result *failure, const char *message) {
+    *failure = (th11_result){.tag = TH11_INVALID_DATA, .value.message = message};
+    return false;
+}
+
+#define READ(addr, var) th11_read_memory(session, (addr), &(var), sizeof(var), failure)
+
+static bool object(const th11_session *session, uintptr_t address, uint32_t *value, th11_result *failure) {
     if (!READ(address, *value))
         return false;
-    if (*value)
-        return true;
-    PyErr_SetString(PyExc_ReferenceError, "TH11 is not in a loaded stage");
-    return false;
+    return *value || fail(failure, TH11_NOT_LOADED);
 }
 
-bool th11_keyboard_state(HANDLE process, bool *polling) {
+th11_result th11_keyboard_state(const th11_session *session, bool *polling) {
     uint32_t flags, active;
-    if (!READ(INPUT_FLAGS, flags) || !READ(KEYBOARD_ACTIVE, active)) {
-        return false;
-    }
-    if (flags & 0x400) {
-        PyErr_SetString(PyExc_RuntimeError, "TH11 requires keyboard polling, not DirectInput");
-        return false;
-    }
+    th11_result result = {.tag = TH11_OK};
+    th11_result *failure = &result;
+    if (!READ(INPUT_FLAGS, flags) || !READ(KEYBOARD_ACTIVE, active))
+        return result;
+    if (flags & 0x400)
+        return (th11_result){.tag = TH11_INPUT_UNAVAILABLE,
+                             .value.message = "TH11 requires keyboard polling, not DirectInput"};
     *polling = active != 0;
-    return true;
+    return result;
 }
 
-PyObject *th11_status(HANDLE process) {
+th11_result th11_read_status(const th11_session *session, th11_status *out) {
     uint32_t menu, player;
-    int clock, state, cursor, lives, stage;
-    if (!READ(STAGE_NUMBER, stage) || !READ(CLOCK_FRAME, clock) || !READ(LIVES, lives) || !READ(PLAYER, player) ||
-        !READ(MENU, menu))
-        return NULL;
-    /* Scene objects may be absent between stages. Do not report this as
-     * gameplay (menu 0), or hide an actual process read failure. */
-    if (!player || !menu)
-        return Py_BuildValue("(iOiii)", clock, Py_None, 0, lives, stage);
-    if (!READ(menu + MENU_STATE, state) || !READ(menu + CURSOR, cursor))
-        return NULL;
-    return Py_BuildValue("(iiiii)", clock, state, cursor, lives, stage);
+    th11_status state = {0};
+    th11_result result = {.tag = TH11_OK};
+    th11_result *failure = &result;
+    if (!session)
+        return (th11_result){.tag = TH11_INVALID_SESSION};
+    if (!out)
+        return (th11_result){.tag = TH11_INVALID_ARGUMENT};
+    if (!READ(STAGE_NUMBER, state.stage) || !READ(CLOCK_FRAME, state.clock) || !READ(LIVES, state.lives) ||
+        !READ(PLAYER, player) || !READ(MENU, menu))
+        return result;
+    /* Absent scene objects mean loading, not gameplay (menu 0). */
+    state.loaded = player && menu;
+    if (state.loaded && (!READ(menu + MENU_STATE, state.menu) || !READ(menu + CURSOR, state.cursor)))
+        return result;
+    *out = state;
+    return result;
 }
 
-static bool append(PyObject *list, PyObject *row) {
-    int result;
-    if (!row)
-        return false;
-    result = PyList_Append(list, row);
-    Py_DECREF(row);
-    return result == 0;
+static bool valid_pair(const float pair[2], const char *message, th11_result *failure) {
+    return (isfinite(pair[0]) && isfinite(pair[1])) || invalid(failure, message);
 }
 
-static bool valid_pair(const float pair[2], const char *field) {
-    if (isfinite(pair[0]) && isfinite(pair[1]))
-        return true;
-    PyErr_Format(PyExc_RuntimeError, "Non-finite TH11 %s", field);
-    return false;
+static bool valid_size(const float size[2], const char *message, th11_result *failure) {
+    return (isfinite(size[0]) && isfinite(size[1]) && size[0] >= 0 && size[1] >= 0) || invalid(failure, message);
 }
 
-static bool valid_size(const float size[2], const char *field) {
-    if (!valid_pair(size, field))
-        return false;
-    if (size[0] >= 0 && size[1] >= 0)
-        return true;
-    PyErr_Format(PyExc_RuntimeError, "Negative TH11 %s", field);
-    return false;
-}
-
-static bool enemies(HANDLE process, PyObject *list) {
+static bool enemies(const th11_session *session, th11_snapshot *out, th11_result *failure) {
     uint32_t manager, node;
-    if (!object(process, ENEMIES, &manager) || !READ(manager + HEAD, node))
+    if (!object(session, ENEMIES, &manager, failure) || !READ(manager + HEAD, node))
         return false;
     for (unsigned count = 0; node; ++count) {
         uint32_t links[2], flags, callback;
         int timer;
         float pos[2], size[2], diameter;
         unsigned char contact[CONTACT_OVERRIDE - CONTACT_TIMER + sizeof(uint32_t)];
-        PyObject *row;
+        th11_contact_kind kind;
+        float radius = 0;
         if (count >= 4096) {
-            PyErr_SetString(PyExc_RuntimeError, "Invalid TH11 enemy list");
-            return false;
+            return invalid(failure, "Invalid TH11 enemy list");
         }
         if (!READ(node, links) || !READ(links[0] + CONTACT_TIMER, contact))
             return false;
@@ -201,34 +213,33 @@ static bool enemies(HANDLE process, PyObject *list) {
         if (flags & 0x20)
             continue;
         if (!READ(links[0] + ENEMY_POS, pos) || !READ(links[0] + ENEMY_SIZE, size) ||
-            !valid_pair(pos, "enemy position") || !valid_size(size, "enemy size"))
+            !valid_pair(pos, "Invalid TH11 enemy position", failure) ||
+            !valid_size(size, "Invalid TH11 enemy size", failure))
             return false;
         memcpy(&timer, contact, sizeof(timer));
         memcpy(&callback, contact + (CONTACT_OVERRIDE - CONTACT_TIMER), sizeof(callback));
         if ((flags & 0x400002) || timer > 0) {
-            row = Py_BuildValue("(ffffO)", pos[0], pos[1], size[0], size[1], Py_None);
+            kind = TH11_CONTACT_DISABLED;
         }
         else if (callback) {
-            /* Custom handlers bypass the circle. Retain the old target-box
-             * approximation rather than silently declaring these harmless. */
-            row = Py_BuildValue("(ffff)", pos[0], pos[1], size[0], size[1]);
+            kind = TH11_CONTACT_CUSTOM;
         }
         else {
             if (!READ(links[0] + CONTACT_DIAMETER, diameter))
                 return false;
             if (!isfinite(diameter) || diameter < 0) {
-                PyErr_SetString(PyExc_RuntimeError, "Invalid TH11 contact diameter");
-                return false;
+                return invalid(failure, "Invalid TH11 contact diameter");
             }
-            row = Py_BuildValue("(fffff)", pos[0], pos[1], size[0], size[1], diameter / 2);
+            kind = TH11_CONTACT_CIRCLE;
+            radius = diameter / 2;
         }
-        if (!append(list, row))
-            return false;
+        if (!append_enemy(&out->enemies, (th11_enemy){pos[0], pos[1], size[0], size[1], kind, radius, flags, timer}))
+            return fail(failure, TH11_NO_MEMORY);
     }
     return true;
 }
 
-static bool projectile(PyObject *bullets, const unsigned char *slot) {
+static bool projectile(th11_snapshot *out, const unsigned char *slot, th11_result *failure) {
     uint16_t state;
     bool circular = (slot[0] & 0x10) != 0;
     float pos[2], velocity[2], size[2];
@@ -241,33 +252,36 @@ static bool projectile(PyObject *bullets, const unsigned char *slot) {
     /* 0x431e00 halves both extents; 0x431f70 takes the first as a radius. */
     if (circular)
         size[0] = size[1] = 2 * size[0];
-    if (!valid_pair(pos, "bullet position") || !valid_pair(velocity, "bullet velocity") ||
-        !valid_size(size, "bullet hitbox"))
+    if (!valid_pair(pos, "Invalid TH11 bullet position", failure) ||
+        !valid_pair(velocity, "Invalid TH11 bullet velocity", failure) ||
+        !valid_size(size, "Invalid TH11 bullet hitbox", failure))
         return false;
-    return append(bullets, Py_BuildValue("(ffffffO)", pos[0], pos[1], size[0], size[1], velocity[0], velocity[1],
-                                         circular ? Py_True : Py_False));
+    if (!append_bullet(&out->bullets,
+                       (th11_bullet){pos[0], pos[1], size[0], size[1], velocity[0], velocity[1], circular, slot[0]}))
+        return fail(failure, TH11_NO_MEMORY);
+    return true;
 }
 
 /* Batch adjacent slots; a syscall per inactive projectile would dominate the frame. */
-static bool projectiles(HANDLE process, PyObject *bullets, PyObject *items) {
+static bool projectiles(const th11_session *session, th11_snapshot *out, th11_result *failure) {
     unsigned char block[32 * BULLET_SIZE];
     uint32_t manager;
-    if (!object(process, BULLETS, &manager))
+    if (!object(session, BULLETS, &manager, failure))
         return false;
     for (int start = 0; start < BULLET_COUNT; start += 32) {
         int n = min(32, BULLET_COUNT - start);
-        if (!sample(process, manager + FIRST_BULLET + start * BULLET_SIZE, block, n * BULLET_SIZE))
+        if (!th11_read_memory(session, manager + FIRST_BULLET + start * BULLET_SIZE, block, n * BULLET_SIZE, failure))
             return false;
         for (int j = 0; j < n; ++j) {
-            if (!projectile(bullets, block + j * BULLET_SIZE))
+            if (!projectile(out, block + j * BULLET_SIZE, failure))
                 return false;
         }
     }
-    if (!object(process, ITEMS, &manager))
+    if (!object(session, ITEMS, &manager, failure))
         return false;
     for (int start = 0; start < ITEM_COUNT; start += 32) {
         int n = min(32, ITEM_COUNT - start);
-        if (!sample(process, manager + FIRST_ITEM + start * ITEM_SIZE, block, n * ITEM_SIZE))
+        if (!th11_read_memory(session, manager + FIRST_ITEM + start * ITEM_SIZE, block, n * ITEM_SIZE, failure))
             return false;
         for (int j = 0; j < n; ++j) {
             const unsigned char *slot = block + j * ITEM_SIZE;
@@ -278,38 +292,38 @@ static bool projectiles(HANDLE process, PyObject *bullets, PyObject *items) {
                 continue;
             memcpy(pos, slot + ITEM_POS, sizeof(pos));
             memcpy(&kind, slot + KIND, sizeof(kind));
-            if (!valid_pair(pos, "item position") || !append(items, Py_BuildValue("(ffi)", pos[0], pos[1], kind)))
+            if (!valid_pair(pos, "Invalid TH11 item position", failure))
                 return false;
+            if (!append_item(&out->items, (th11_item){pos[0], pos[1], kind}))
+                return fail(failure, TH11_NO_MEMORY);
         }
     }
     return true;
 }
 
-static bool lasers(HANDLE process, PyObject *list) {
+static bool lasers(const th11_session *session, th11_snapshot *out, th11_result *failure) {
     uint32_t manager, node;
-    if (!object(process, LASERS, &manager) || !READ(manager + LASER_HEAD, node))
+    if (!object(session, LASERS, &manager, failure) || !READ(manager + LASER_HEAD, node))
         return false;
     for (unsigned count = 0; node; ++count) {
         unsigned char data[LINE_WIDTH + sizeof(float)];
         uint32_t vtable;
-        bool active = true;
+        uint32_t phase = 0;
         float pos[2], angle, length, width;
         if (count >= 4096) {
-            PyErr_SetString(PyExc_RuntimeError, "Invalid TH11 laser list");
-            return false;
+            return invalid(failure, "Invalid TH11 laser list");
         }
         if (!READ(node, data))
             return false;
         memcpy(&vtable, data, sizeof(vtable));
         if (vtable != LINE_VTABLE && vtable != TIMED_LINE_VTABLE) {
-            PyErr_Format(PyExc_RuntimeError, "Unsupported TH11 laser type: 0x%x", vtable);
+            *failure = (th11_result){.tag = TH11_UNSUPPORTED_LASER, .value.laser_type = vtable};
             return false;
         }
         memcpy(&node, data + LASER_NEXT, sizeof(node));
         if (vtable == TIMED_LINE_VTABLE) {
-            uint32_t phase;
             memcpy(&phase, data + TIMED_PHASE, sizeof(phase));
-            active = phase != TIMED_WARNING;
+
             if (phase == TIMED_FADING)
                 continue;
         }
@@ -319,58 +333,58 @@ static bool lasers(HANDLE process, PyObject *list) {
         memcpy(&width, data + LINE_WIDTH, sizeof(width));
         if (!isfinite(pos[0]) || !isfinite(pos[1]) || !isfinite(angle) || !isfinite(length) || !isfinite(width) ||
             length < 0 || width < 0) {
-            PyErr_SetString(PyExc_RuntimeError, "Invalid TH11 line laser geometry");
-            return false;
+            return invalid(failure, "Invalid TH11 line laser geometry");
         }
-        /* 0x4272c0 passes w - (16 + w)/3 for timed widths >= 32 to
-         * 0x432070, which halves it. Project to the shared quarter-width
-         * convention. Moving lines (0x425cc0) stay conservative as-is. */
-        if (vtable == TIMED_LINE_VTABLE && width > 32) {
-            width = 2 * (width - (16 + width) / 3);
-            if (!isfinite(width)) {
-                PyErr_SetString(PyExc_RuntimeError, "Invalid TH11 timed laser width");
-                return false;
-            }
-        }
-        /* Include growing beams and both tips conservatively, even before
-         * the game's length threshold for collision checks. */
-        if (!append(list, Py_BuildValue("(fffffO)", pos[0], pos[1], width, length, angle, active ? Py_True : Py_False)))
-            return false;
+        if (!append_laser(&out->lasers,
+                          (th11_laser){pos[0], pos[1], width, length, angle, vtable == TIMED_LINE_VTABLE, phase}))
+            return fail(failure, TH11_NO_MEMORY);
     }
     return true;
 }
 
-PyObject *th11_snapshot(HANDLE process) {
+static bool read_player(const th11_session *session, th11_snapshot *out, th11_result *failure) {
     uint32_t player, score, bomb, dialogue;
     int state, timer, invulnerability, active, blocked;
     int power, maximum, unit, speeds[2];
     float pos[2];
-    PyObject *targets, *bullets, *items, *beams, *result = NULL;
-    if (!object(process, PLAYER, &player) || !READ(player + POSITION, pos) || !READ(player + SPEED, speeds) ||
+
+    if (!object(session, PLAYER, &player, failure) || !READ(player + POSITION, pos) || !READ(player + SPEED, speeds) ||
         !READ(SCORE, score) || !READ(POWER, power) || !READ(MAX_POWER, maximum) || !READ(POWER_UNIT, unit))
-        return NULL;
+        return false;
     if (!READ(player + PLAYER_STATE, state) || !READ(player + STATE_TIMER, timer) ||
         !READ(player + INVULNERABILITY, invulnerability) || !READ(BOMB_MANAGER, bomb) ||
         !READ(DIALOGUE_MANAGER, dialogue))
-        return NULL;
+        return false;
     active = blocked = 1;
     if ((bomb && !READ(bomb + BOMB_ACTIVE, active)) || (dialogue && !READ(dialogue + NORMAL_BLOCK, blocked)))
-        return NULL;
-    if (!valid_pair(pos, "player position"))
-        return NULL;
-    targets = PyList_New(0);
-    bullets = PyList_New(0);
-    items = PyList_New(0);
-    beams = PyList_New(0);
-    if (targets && bullets && items && beams && lasers(process, beams) && enemies(process, targets) &&
-        projectiles(process, bullets, items)) {
-        result =
-            Py_BuildValue("(Iiiiffii(iiiii)OOOO)", score, power, maximum, unit, pos[0], pos[1], speeds[0], speeds[1],
-                          state, timer, invulnerability, active, blocked, targets, bullets, items, beams);
-    }
-    Py_XDECREF(beams);
-    Py_XDECREF(items);
-    Py_XDECREF(bullets);
-    Py_XDECREF(targets);
+        return false;
+    if (!valid_pair(pos, "Invalid TH11 player position", failure))
+        return false;
+    out->score = score;
+    out->power = power;
+    out->max_power = maximum;
+    out->power_unit = unit;
+    out->x = pos[0];
+    out->y = pos[1];
+    out->speed = speeds[0];
+    out->focus_speed = speeds[1];
+    out->player_state = state;
+    out->state_timer = timer;
+    out->invulnerability = invulnerability;
+    out->bomb_active = active;
+    out->normal_block = blocked;
+    return true;
+}
+
+th11_result th11_read_snapshot(const th11_session *session, th11_snapshot *out) {
+    th11_result result = {.tag = TH11_OK};
+    if (!out)
+        return (th11_result){.tag = TH11_INVALID_ARGUMENT};
+    th11_snapshot_clear(out);
+    if (!session)
+        return (th11_result){.tag = TH11_INVALID_SESSION};
+    if (!read_player(session, out, &result) || !lasers(session, out, &result) || !enemies(session, out, &result) ||
+        !projectiles(session, out, &result))
+        th11_snapshot_clear(out);
     return result;
 }

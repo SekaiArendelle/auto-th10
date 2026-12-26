@@ -39,14 +39,17 @@ frames, the applied action, elapsed game frames and the terminal flag. The runne
 uses the frame's score for its default reward; recording hooks can still access
 backend-specific fields. For TH10 the frame carries the complete memory snapshot;
 the PPO feature encoder turns its variable-length entity lists into the fixed tuple
-consumed by a model.
+consumed by a model. TH11 frames expose native records as `frame.raw` (including
+item IDs, enemy flags, contact timers and timed laser phases). The adapter in
+`python/auto_th11/projection.py` converts those records to the policy view without
+changing the raw units. Recording and learned policies still require TH10.
 
 Two facts about the layer underneath are worth knowing here rather than reading
 again in the sources:
 
 - The game addresses, the offsets inside the structures they point at, and the
   traps that come with them (a neighbour word that looks like the screen family,
-  a high score that follows the current one) are documented in `src/internal.h`
+  a high score that follows the current one) are documented in `src/th10/internal.h`
   and in the public header.
 - A plain game over and the ranking's name entry look alike on screen, so the
   episode lifecycle asks the game which screen it is driving instead of guessing:

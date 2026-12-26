@@ -7,14 +7,18 @@ Workflow, tooling, tests, and coding conventions for AI agents. Human-facing doc
 
 ### Project layout
 
-Windows-only project: a C core that reads and drives a running Touhou 10 (Mountain of Faith) process through Win32, a
-CPython extension over it, and an agent/training layer in Python.
+Windows-only project: separate Win32 C cores and CPython bindings for TH10 and TH11, with a shared policy
+interface in Python. Keep game-specific data native until the Python projection.
 
 | Path | Purpose |
 |------|---------|
-| `include/auto_th10/auto_th10.h` | The public C API — the only header a consumer includes |
-| `src/` | Win32 implementation; `internal.h` holds the session struct and the verified game addresses |
-| `python/auto_th10/_native.c` | CPython extension module (`_native`) — the only file that touches the CPython API |
+| `include/auto_th10/auto_th10.h` | TH10 public C API |
+| `include/auto_th11/auto_th11.h` | Independent TH11 public C API |
+| `src/th10/`, `src/th11/` | Game-specific Win32 implementations. TH11 addresses and offsets are in `src/th11/snapshot.c`. |
+| `src/common/` | Private helpers shared by the two C libraries |
+| `python/auto_th/` | Shared policy observations and environment protocol |
+| `python/auto_th11/` | TH11 binding, raw types, session sampling, projection and environment |
+| `python/auto_th10/_native.c`, `python/auto_th11/_native.c` | CPython bindings; each includes only its own public game API |
 | `python/auto_th10/` | Python layer: `session.py`, `types.py`, `env.py` (observations and the episode lifecycle), `restart.py` (the key sequences out of a menu), re-exported by `__init__.py` |
 | `tools/th10ctl.c` | `th10ctl`, the command line driver over the same C API — see [README.md](./README.md#manual-testing) |
 | `docs/game-ui.md` | The game's menus and endings, screen by screen — read it before driving the UI |
@@ -41,7 +45,7 @@ scikit-build-core and clang-format. Do not install a separate compiler, CMake or
 - **Stop and report misguided requests.** For false premises, wrong directions, or incorrect changes, give concrete
   evidence (paths, code, tests) and propose a correction. Do not silently comply or reinterpret the request. If only
   the approach is unclear, proceed or ask a focused question.
-- **Never invent memory addresses or offsets.** Every address in `src/internal.h` and every offset in `src/snapshot.c`
+- **Never invent memory addresses or offsets.** Every address in `src/th10/internal.h` and every offset in `src/th10/snapshot.c`
   was verified against a running `th10.exe` 1.00a. New ones have to be verified the same way and their comment has to
   say how, or how they were found (see [C conventions](#c-conventions)).
 - **Verify code changes.** Run the affected build and tests; inspection alone is not verification.
@@ -117,17 +121,17 @@ C17 throughout. Keep all targets warning-free.
   values. Keep defensive fallbacks at API boundaries. Debug builds abort; reaching the release builtin is
   undefined behavior.
 - **Win32 detail stays in the result or is dropped.** When a Win32 call fails, capture `GetLastError()` immediately
-  into the result *before* any other call can clobber it (see `th10_open` in `src/session.c`).
+  into the result *before* any other call can clobber it (see `th10_open` in `src/th10/session.c`).
 - **`bool` return plus an optional out-parameter is the internal read idiom.** `th10_read_memory` reports success and
   takes an optional `th10_read_failure *`; callers that only branch pass `NULL`. Reuse it instead of calling
   `ReadProcessMemory` directly.
-- **Addresses and offsets live in one place.** Game addresses are `static const uintptr_t` in `src/internal.h`;
+- **Addresses and offsets live in one place.** Game addresses are `static const uintptr_t` in `src/th10/internal.h`;
   structure offsets that are relative to a pointer the snapshot already resolved stay in the file that reads them
-  (`src/snapshot.c`). Every one of them keeps a comment saying what it holds and how it was verified — including the
+  (`src/th10/snapshot.c`). Every one of them keeps a comment saying what it holds and how it was verified — including the
   traps (see `TH10_SCENE_ADDRESS` and the note on `0x00474C40`).
 - Use `/* ... */` comments with leading ` * ` continuation lines. Keep rationale near the code that depends on it.
-- **The public header is documented in Doxygen style.** `include/auto_th10/auto_th10.h` is the only header a consumer
-  sees, so its comments carry markup as well as prose: `/** ... */` blocks with `@brief`, plus `@param`, `@return` and
+- **Public headers are documented in Doxygen style.** Each game exposes one header under `include/`.
+  Its comments carry markup as well as prose: `/** ... */` blocks with `@brief`, plus `@param`, `@return` and
   `@note` where they apply, and `/**< ... */` on enumeration members, struct fields and union members. The design
   rationale that was already there stays in the block body — the markup is added around it, not instead of it. There
   is deliberately no `Doxyfile`: nothing renders these comments today, they are read by people and by agents.
@@ -136,8 +140,8 @@ C17 throughout. Keep all targets warning-free.
 - **Declare variables at the top of the block** and initialize them there, as the existing functions do.
 - **Do not grow the public API for a single caller.** A helper that only one module needs stays `static` there; the
   public header carries what both `th10ctl` and the Python binding use.
-- **Of project headers, `python/auto_th10/_native.c` includes only `auto_th10/auto_th10.h`.** The binding consumes the
-  public API and must not include `src/internal.h`.
+- **Each `_native.c` includes only its own public game header from this project.** Neither binding may include
+  private headers from `src/`.
 - **Release memory on every path.** The snapshot arrays are owned by the caller of `th10_snapshot_init` /
   `th10_snapshot_clear` / `th10_snapshot_destroy`; the extension keeps one snapshot object alive per session. New
   allocations in `_native.c` need matching cleanup in `tp_dealloc` and in every error branch.

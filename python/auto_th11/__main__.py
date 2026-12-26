@@ -3,7 +3,8 @@
 import argparse
 
 from auto_th import Action
-from . import Th11Env, _native, _sample
+from . import Th11Env, _native
+from .session import _sample
 
 
 def main() -> None:

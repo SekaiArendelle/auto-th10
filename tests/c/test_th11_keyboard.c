@@ -1,4 +1,4 @@
-#include "../../python/auto_th11/keyboard.h"
+#include "../../src/th11/keyboard.h"
 #include <string.h>
 
 int main(void) {
