@@ -33,13 +33,21 @@ class EvaluateTests(unittest.TestCase):
         run.assert_called_once()
         self.assertIs(run.call_args.args[0], constructor.return_value.__enter__.return_value)
 
-    def test_unavailable_game_is_rejected_before_opening_an_environment(self) -> None:
+    def test_th11_is_evaluation_only(self) -> None:
+        with mock.patch.object(games, "Th11Env") as constructor, mock.patch.object(evaluate, "run_episodes") as run:
+            with self.assertRaises(ValueError):
+                games.make_environment("th11", 2)
+            evaluate.main(["--game", "th11"])
+        constructor.assert_called_once_with()
+        self.assertIs(run.call_args.args[0], constructor.return_value.__enter__.return_value)
+
+    def test_collect_rejects_th11_before_opening_an_environment(self) -> None:
         with (
             mock.patch.object(games, "Th10Env") as constructor,
             contextlib.redirect_stderr(io.StringIO()) as stderr,
             self.assertRaises(SystemExit) as error,
         ):
-            evaluate.main(["--game", "th11"])
+            collect.main(["--game", "th11"])
 
         self.assertEqual(error.exception.code, 2)
         self.assertIn("--game", stderr.getvalue())

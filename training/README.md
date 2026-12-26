@@ -260,8 +260,26 @@ pixi run python -m training.train
 pixi run python -m training.evaluate_model --checkpoint runs/policy/latest.pt
 ```
 
-For scripted play and collection, `--game` defaults to `th10`, currently the only
-verified backend. Other names are rejected before opening a session.
+Scripted play defaults to TH10. Collection, training and model evaluation remain
+TH10-only. For experimental TH11 scripted play use the original windowed 1.00a
+`th11.exe` (not a localized executable), with keyboard polling, not DirectInput.
+Enter a stage manually, pause with **Return to Game** selected and switch to
+another application without minimizing the game. Run one command at a time:
+
+```powershell
+pixi run ctl11 snapshot
+pixi run ctl11 hold 10 left focus shoot
+pixi run play --game th11 --policy evasive --max-steps 30
+```
+
+The snapshot command is read-only. Both control commands share a thread-local
+keyboard queue with TH11, without switching focus, sending desktop keystrokes
+or writing game memory. Keep TH11 in the background until the command returns.
+A limited run requests pause on exit; if control is lost, check the game before
+retrying. There is no foreground fallback. One episode only; no menu restart.
+The smoke test covers Easy stage 1, not all enemy/item states or endings.
+Nonempty laser lists stop the run because laser geometry is not yet supported.
+Bomb availability is estimated from whole power levels, not a cooldown signal.
 
 Use a short smoke run before a longer training session, with an unused checkpoint directory:
 

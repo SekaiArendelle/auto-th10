@@ -26,7 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m training.collect",
         description="Record a scripted policy's trajectory against a running game.",
     )
-    games.add_game_argument(parser)
+    games.add_game_argument(parser, recording=True)
     parser.add_argument("--policy", choices=sorted(POLICIES), default="evasive")
     parser.add_argument(
         "--episodes",
