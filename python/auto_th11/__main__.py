@@ -3,7 +3,7 @@
 import argparse
 
 from auto_th import Action
-from . import Th11Env, _native, snapshot, status
+from . import Th11Env, _native, _sample
 
 
 def main() -> None:
@@ -17,7 +17,7 @@ def main() -> None:
     if args.command == "snapshot":
         session = _native.Session()
         try:
-            print(status(session), snapshot(session))
+            print(*_sample(session))
         finally:
             session.close()
         return

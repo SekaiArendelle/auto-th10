@@ -37,6 +37,65 @@ class Th11Tests(unittest.TestCase):
             EnemyLaser(x=-76.9, y=114.66, width=12, height=7.875, radian=0),
         ))
 
+    def test_pickup_effects_follow_collection_handlers(self) -> None:
+        items = self.session.snapshot.return_value[-2]
+        items[:] = [(0, 0, kind) for kind in range(1, 12)]
+        power = PickupEffect.POWER | PickupEffect.BOMB_RESERVE
+        self.assertEqual([item.effects for item in snapshot(self.session).view.pickups], [
+            power, PickupEffect.SCORE, PickupEffect.SPECIAL, power, PickupEffect.LIFE, power,
+            PickupEffect.LIFE, PickupEffect.SPECIAL | PickupEffect.SCORE, PickupEffect.SPECIAL, power, power,
+        ])
+
+    def test_startup_checks_sample_before_attaching(self) -> None:
+        for state in [(10, 0, 0, 1, 1), (10, 3, 0, 1, 0), (10, 3, 1, 1, 1)]:
+            self.session.status.side_effect = [(10, 3, 0, 1, 1), state, state]
+            with self.subTest(state=state), Th11Env() as env, self.assertRaisesRegex(RuntimeError, "startup"):
+                env.reset()
+        self.session.start.assert_not_called()
+
+    def test_pause_after_last_poll_is_not_a_gameplay_frame(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        with Th11Env() as env:
+            env.reset()
+            paused = (11, 3, 0, 1, 1)
+            self.session.status.side_effect = [(10, 0, 0, 1, 1), (11, 0, 0, 1, 1), paused, paused, paused]
+            self.session.set_input.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "Unexpected TH11 menu"):
+                env.step(Action.SHOOT)
+            self.assertNotIn(call(Action.ESCAPE), self.session.set_input.call_args_list)
+            self.assertEqual(env.frames, 0)
+
+    def test_clock_regression_after_slow_decision(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        with Th11Env() as env:
+            env.reset()
+            self.session.status.side_effect = [(clock, 0, 0, 1, 1) for clock in (20, 15, 15)] + [(15, 3, 0, 1, 1)]
+            with self.assertRaisesRegex(RuntimeError, "clock reset: 20 -> 15"):
+                env.step(Action.SHOOT)
+
+    def test_partial_copy_without_transition_propagates(self) -> None:
+        error = OSError(0, "partial copy", None, 299)
+        self.session.snapshot.side_effect = error
+        with self.assertRaises(OSError) as caught:
+            snapshot(self.session)
+        self.assertIs(caught.exception, error)
+
+    def test_partial_copy_during_confirmed_unload_waits_for_new_stage(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        self.session.status.return_value = (1000, 3, 0, 1, 1)
+        with Th11Env() as env:
+            env.reset()
+            self.session.snapshot.side_effect = [OSError(0, "partial copy", None, 299), self.session.snapshot.return_value]
+            self.session.status.side_effect = [
+                (1000, 0, 0, 1, 1), (1001, 0, 0, 1, 1), (1001, 0, 0, 1, 1), (0, None, 0, 1, 1),
+                (31, 0, 0, 1, 2), (31, 0, 0, 1, 2), (31, 0, 0, 1, 2),
+            ]
+            transition = env.step(Action.SHOOT)
+            self.session.status.side_effect = None
+            self.session.status.return_value = (31, 0, 0, 1, 2)
+            self.assertEqual(transition.next_observation.stage, 2)
+            self.assertEqual(transition.frames, 31)
+
     def test_inconsistent_frames_fail(self) -> None:
         self.session.status.side_effect = [(n, 0, 0, 1, 1) for n in range(1, 9)]
         with self.assertRaises(RuntimeError):
