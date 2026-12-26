@@ -34,12 +34,21 @@ int main(void) {
     assert(snapshot.enemies.data != NULL);
     snapshot.enemies.size = 3;
     snapshot.enemies.capacity = 8;
+    snapshot.resources.data = malloc(2 * sizeof(*snapshot.resources.data));
+    assert(snapshot.resources.data != NULL);
+    snapshot.resources.size = 2;
+    snapshot.resources.capacity = 2;
     th10_snapshot_clear(&snapshot);
+    assert(snapshot.resources.data != NULL);
+    assert(snapshot.resources.size == 0);
+    assert(snapshot.resources.capacity == 2);
     assert(snapshot.enemies.data != NULL);
     assert(snapshot.enemies.size == 0);
     assert(snapshot.enemies.capacity == 8);
     th10_snapshot_destroy(&snapshot);
     assert(snapshot.enemies.data == NULL);
     assert(snapshot.enemies.capacity == 0);
+    assert(snapshot.resources.data == NULL);
+    assert(snapshot.resources.capacity == 0);
     return 0;
 }

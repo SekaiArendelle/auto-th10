@@ -16,6 +16,7 @@ from auto_th10 import (
     Observation,
     Point,
     Rect,
+    Resource,
     Scene,
     ScreenKind,
     ScreenState,
@@ -59,7 +60,7 @@ def make_snapshot(
     enemies: tuple[Rect, ...] = (),
     enemy_bullets: tuple[EnemyBullet, ...] = (),
     enemy_lasers: tuple[EnemyLaser, ...] = (),
-    resources: tuple[Point, ...] = (),
+    resources: tuple[Resource, ...] = (),
 ) -> Snapshot:
     return Snapshot(
         player=Point(*player),

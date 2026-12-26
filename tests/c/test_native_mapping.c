@@ -171,6 +171,21 @@ static void check_subclass(PyObject *derived, PyObject *base, const char *descri
     }
 }
 
+static void check_resources(void) {
+    const th10_resource items[] = {{1.0f, 2.0f, TH10_RESOURCE_LARGE_POWER}, {3.0f, 4.0f, UINT32_MAX}};
+    PyObject *actual = build_resources(items, 2);
+    PyObject *expected = Py_BuildValue("[(ddi)(ddI)]", 1.0, 2.0, 4, 3.0, 4.0, (unsigned int)UINT32_MAX);
+
+    run_checks++;
+    if (actual == NULL || expected == NULL || PyObject_RichCompareBool(actual, expected, Py_EQ) != 1) {
+        PyErr_Clear();
+        report_failure("resources", "expected (x, y, unsigned pickup ID) for each drop");
+        failed_checks++;
+    }
+    Py_XDECREF(expected);
+    Py_XDECREF(actual);
+}
+
 int main(void) {
     PyObject *module;
     PyObject *path;
@@ -186,6 +201,7 @@ int main(void) {
         PyErr_Print();
         return 1;
     }
+    check_resources();
     path = PyUnicode_FromString("shot.bmp");
     if (path == NULL) {
         PyErr_Print();

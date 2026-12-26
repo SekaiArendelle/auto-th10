@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from enum import IntEnum
 from typing import Any, Mapping, Sequence
 
 
@@ -6,6 +7,43 @@ from typing import Any, Mapping, Sequence
 class Point:
     x: float
     y: float
+
+
+class ResourceKind(IntEnum):
+    """TH10 pickup IDs, not sprite indices. ID 6 has no pickup effect."""
+
+    UNKNOWN = 0
+    SMALL_POWER = 1
+    POINT = 2
+    FAITH = 3
+    LARGE_POWER = 4
+    LARGE_POINT = 5
+    EXTRA_LIFE = 7
+    CANCEL = 8
+    SMALL_FAITH = 9
+    SMALL_POWER_ALT = 10
+    LARGE_POWER_ALT = 11
+
+
+_POWER_KINDS = frozenset({
+    ResourceKind.SMALL_POWER, ResourceKind.LARGE_POWER,
+    ResourceKind.SMALL_POWER_ALT, ResourceKind.LARGE_POWER_ALT,
+})
+
+
+@dataclass(frozen=True, slots=True)
+class Resource(Point):
+    """Keep unknown IDs available to recorders without guessing their effects."""
+
+    raw_kind: int
+
+    @property
+    def kind(self) -> ResourceKind:
+        return ResourceKind(self.raw_kind) if self.raw_kind in ResourceKind else ResourceKind.UNKNOWN
+
+    @property
+    def is_power(self) -> bool:
+        return self.raw_kind in _POWER_KINDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +90,7 @@ class Snapshot:
     enemies: tuple[Rect, ...]
     enemy_bullets: tuple[EnemyBullet, ...]
     enemy_lasers: tuple[EnemyLaser, ...]
-    resources: tuple[Point, ...]
+    resources: tuple[Resource, ...]
 
     @classmethod
     def from_native(cls, value: Mapping[str, Any]) -> Snapshot:
@@ -68,5 +106,7 @@ class Snapshot:
             enemies=tuple(Rect(*map(float, item)) for item in value["enemies"]),
             enemy_bullets=tuple(EnemyBullet(*map(float, item)) for item in value["enemy_bullets"]),
             enemy_lasers=tuple(EnemyLaser(*map(float, item)) for item in value["enemy_lasers"]),
-            resources=tuple(point(item) for item in value["resources"]),
+            resources=tuple(
+                Resource(float(x), float(y), int(kind)) for x, y, kind in value["resources"]
+            ),
         )

@@ -2,7 +2,7 @@ import math
 import unittest
 from dataclasses import replace
 
-from auto_th10 import Action, Point
+from auto_th10 import Action, Point, Resource, ResourceKind
 from fakes import make_bullet, make_enemy, make_laser, make_snapshot, observe
 from training import dodging
 from training.policy import POLICIES, EvasivePolicy, FixedPolicy, RandomPolicy
@@ -337,14 +337,23 @@ class EvasivePolicyTests(unittest.TestCase):
             with self.subTest(power=power):
                 action = self.decide(
                     power=power, enemies=(enemy,), enemy_bullets=(make_bullet(100.0, 120.0),),
-                    resources=(Point(-80.0, 400.0),),
+                    resources=(Resource(-80.0, 400.0, ResourceKind.SMALL_POWER),),
                 )
                 self.assertIn(Action.LEFT if power < 40 else Action.RIGHT, action)
                 self.assertIn(Action.SHOOT, action)
 
+    def test_nearer_point_item_neither_gets_nor_masks_power_bonus(self) -> None:
+        point = Resource(0.0, 400.0, ResourceKind.POINT)
+        power = Resource(72.0, 400.0, ResourceKind.SMALL_POWER_ALT)
+        baseline = dodging.resource_value(*PLAYER, (point,))
+        self.assertEqual(dodging.resource_value(*PLAYER, (point,), urgency=1.0), baseline)
+        for drops in ((point, power), (power, point)):
+            self.assertAlmostEqual(dodging.resource_value(*PLAYER, drops, urgency=1.0), baseline + 0.25)
+
     def test_pickup_bonus_doubles_without_a_bomb_and_stays_local(self) -> None:
         def value(power: int, distance: float) -> float:
-            snapshot = make_snapshot(power=power, resources=(Point(distance, 400.0),))
+            item = Resource(distance, 400.0, ResourceKind.LARGE_POWER)
+            snapshot = make_snapshot(power=power, resources=(item,))
             return self.policy._value(*PLAYER, snapshot, ())
 
         baseline = value(40, 72.0)
@@ -356,11 +365,12 @@ class EvasivePolicyTests(unittest.TestCase):
 
     def test_low_power_does_not_chase_a_drop_through_a_wall(self) -> None:
         wall = tuple(make_bullet(-12.0, y) for y in range(340, 450, 4))
-        action = self.decide(power=2, enemy_bullets=wall, resources=(Point(-80.0, 400.0),))
+        item = Resource(-80.0, 400.0, ResourceKind.SMALL_POWER)
+        action = self.decide(power=2, enemy_bullets=wall, resources=(item,))
         self.assertNotIn(Action.LEFT, action)
 
     def test_moves_towards_a_resource_point(self) -> None:
-        action = self.decide(resources=(Point(150.0, 300.0),))
+        action = self.decide(resources=(Resource(150.0, 300.0, ResourceKind.POINT),))
 
         self.assertIn(Action.RIGHT, action)
         self.assertIn(Action.UP, action)

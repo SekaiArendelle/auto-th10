@@ -173,9 +173,10 @@ future past the bullets, lasers and enemies in the snapshot, and drops the ones
 that are hit. The survivors are ranked by a value function: low on the field and
 centred is safe, lined up under an enemy is where the shots land, near a resource
 point is worth the risk, and standing in the path of a bullet that is on its way
-costs. Nearby items get an extra pull below two bombs of power, doubled below
-one bomb. Snapshots expose positions, not item types, so this bonus falls to
-zero 144 pixels from the candidate endpoint.
+costs. Only the nearest power drop gets an extra pull below two bombs of power,
+doubled below one bomb. The bonus falls to zero 144 pixels from the candidate
+endpoint, even if a non-power item is closer. Dataset schema 2 records the raw
+pickup ID as `kind`; RL feature schema 4 still encodes positions only.
 
 Against a single central enemy, a full circle of bullets translating together
 (no lasers) switches the endpoint preference to a moving tangent around the

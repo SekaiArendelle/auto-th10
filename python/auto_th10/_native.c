@@ -496,14 +496,15 @@ static PyObject *build_lasers(const th10_enemy_laser *items, size_t count) {
     return list;
 }
 
-static PyObject *build_points(const th10_point *items, size_t count) {
+static PyObject *build_resources(const th10_resource *items, size_t count) {
     PyObject *list = PyList_New((Py_ssize_t)count);
     size_t index;
     if (list == NULL) {
         return NULL;
     }
     for (index = 0; index < count; ++index) {
-        PyObject *item = Py_BuildValue("(ff)", (double)items[index].x, (double)items[index].y);
+        PyObject *item =
+            Py_BuildValue("(ffI)", (double)items[index].x, (double)items[index].y, (unsigned int)items[index].kind);
         if (item == NULL) {
             Py_DECREF(list);
             return NULL;
@@ -544,7 +545,7 @@ static PyObject *session_snapshot(py_th10_session *self, PyObject *ignored) {
                        build_lasers(self->snapshot.enemy_lasers.data,
                                     self->snapshot.enemy_lasers.size)) < 0 ||
         dict_set_owned(result, "resources",
-                       build_points(self->snapshot.resources.data, self->snapshot.resources.size)) < 0) {
+                       build_resources(self->snapshot.resources.data, self->snapshot.resources.size)) < 0) {
         Py_XDECREF(result);
         result = NULL;
     }

@@ -54,6 +54,27 @@ typedef struct th10_point {
     float y;
 } th10_point;
 
+/** @brief Known pickup IDs from the TH10 1.00a item dispatch table. */
+typedef enum th10_resource_kind {
+    TH10_RESOURCE_SMALL_POWER = 1, /**< +1 raw power */
+    TH10_RESOURCE_POINT = 2, /**< point item */
+    TH10_RESOURCE_FAITH = 3, /**< faith item */
+    TH10_RESOURCE_LARGE_POWER = 4, /**< +20 raw power */
+    TH10_RESOURCE_LARGE_POINT = 5, /**< full-value point item */
+    TH10_RESOURCE_EXTRA_LIFE = 7, /**< extra life */
+    TH10_RESOURCE_CANCEL = 8, /**< cancelled bullet: faith and score */
+    TH10_RESOURCE_SMALL_FAITH = 9, /**< +100 faith */
+    TH10_RESOURCE_SMALL_POWER_ALT = 10, /**< alternate ID with the same effect as 1 */
+    TH10_RESOURCE_LARGE_POWER_ALT = 11 /**< alternate ID with the same effect as 4 */
+} th10_resource_kind;
+
+/** @brief A pickup, including its original ID even for unrecognized kinds. */
+typedef struct th10_resource {
+    float x;
+    float y;
+    uint32_t kind; /**< see th10_resource_kind for known values */
+} th10_resource;
+
 /** @brief An axis-aligned box, in the game's own coordinates. */
 typedef struct th10_rect {
     float x;
@@ -94,6 +115,13 @@ typedef struct th10_point_array {
     size_t capacity;
 } th10_point_array;
 
+/** @brief An owned array of th10_resource; see th10_point_array for the layout. */
+typedef struct th10_resource_array {
+    th10_resource *data;
+    size_t size;
+    size_t capacity;
+} th10_resource_array;
+
 /** @brief An owned array of th10_rect; see th10_point_array for the layout. */
 typedef struct th10_rect_array {
     th10_rect *data;
@@ -133,7 +161,7 @@ typedef struct th10_snapshot {
     th10_rect_array enemies; /**< every enemy the game is tracking */
     th10_enemy_bullet_array enemy_bullets; /**< every enemy bullet */
     th10_enemy_laser_array enemy_lasers; /**< every enemy laser */
-    th10_point_array resources; /**< every resource the game is tracking */
+    th10_resource_array resources; /**< every resource the game is tracking */
 } th10_snapshot;
 
 /** @brief Why th10_open() returned what it did. */

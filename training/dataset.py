@@ -1,7 +1,7 @@
 """The versioned JSON shape used for recorded agent transitions.
 
 Keeping serialization outside the collector makes the dataset a contract rather
-than an incidental view of the command line tool. Version 1 records both sides
+than an incidental view of the command line tool. Version 2 records pickup IDs on both sides
 of each transition and every field in the memory-backed observation; an
 incompatible observation change introduces a new version rather than silently
 changing these rows.
@@ -11,7 +11,7 @@ from auto_th10 import Snapshot
 
 from .loop import Step
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def snapshot_to_dict(snapshot: Snapshot) -> dict[str, object]:
@@ -47,7 +47,10 @@ def snapshot_to_dict(snapshot: Snapshot) -> dict[str, object]:
             }
             for laser in snapshot.enemy_lasers
         ],
-        "resources": [{"x": resource.x, "y": resource.y} for resource in snapshot.resources],
+        "resources": [
+            {"x": resource.x, "y": resource.y, "kind": int(resource.raw_kind)}
+            for resource in snapshot.resources
+        ],
     }
 
 

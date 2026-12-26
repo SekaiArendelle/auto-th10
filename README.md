@@ -56,7 +56,7 @@ One-shot commands attach, act, and detach:
 ```powershell
 .\build\dev\th10ctl.exe snapshot              # attach, print one snapshot, detach
 .\build\dev\th10ctl.exe -j snapshot           # the same snapshot as JSON on stdout
-.\build\dev\th10ctl.exe -v snapshot           # list every enemy, bullet, and laser
+.\build\dev\th10ctl.exe -v snapshot           # list every enemy, bullet, laser and pickup
 .\build\dev\th10ctl.exe state                 # menu / playing / paused / game over
 .\build\dev\th10ctl.exe screen                # screen kind and cursor
 .\build\dev\th10ctl.exe screen 90             # highlight 終 in name entry; no key press
@@ -122,6 +122,13 @@ and only runs until interrupted when given an explicit `0`.
 
 Errors go to stderr and results to stdout, so `-j` output can be piped into
 other tools.
+
+Snapshot resources are `th10_resource` entries in C and `Resource` objects in
+Python. CLI JSON uses `[x, y, kind]` instead of coordinate pairs. The numeric ID
+is the game's pickup effect (see `th10_resource_kind`), not a sprite index.
+Python exposes `item.kind` as a `ResourceKind`, `item.is_power` for both sizes and
+variants, and `item.raw_kind` even when the ID maps to `ResourceKind.UNKNOWN`.
+Rebuild native consumers: the resource array element size has changed.
 
 ## Training and Evaluation
 

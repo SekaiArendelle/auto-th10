@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from auto_th10 import Action, NotInStage, Point
+from auto_th10 import Action, NotInStage, Resource
 from fakes import make_bullet, make_enemy, make_laser, make_snapshot, observe
 from training import collect, evaluate
 from training.dataset import SCHEMA_VERSION, to_row
@@ -103,7 +103,7 @@ class CollectTests(unittest.TestCase):
                     enemies=(make_enemy(3.0, 4.0, size=24.0),),
                     enemy_bullets=(make_bullet(5.0, 6.0, size=8.0, dx=1.0, dy=2.0),),
                     enemy_lasers=(make_laser(7.0, 8.0, size=10.0, radian=0.5),),
-                    resources=(Point(9.0, 10.0),),
+                    resources=(Resource(9.0, 10.0, 999),),
                 )
             ),
             action=Action.NONE,
@@ -123,7 +123,7 @@ class CollectTests(unittest.TestCase):
             snapshot["enemy_lasers"][0],
             {"x": 7.0, "y": 8.0, "width": 10.0, "height": 10.0, "radian": 0.5},
         )
-        self.assertEqual(snapshot["resources"], [{"x": 9.0, "y": 10.0}])
+        self.assertEqual(snapshot["resources"], [{"x": 9.0, "y": 10.0, "kind": 999}])
 
     def test_rows_land_under_runs_by_default(self) -> None:
         args = collect.build_parser().parse_args([])

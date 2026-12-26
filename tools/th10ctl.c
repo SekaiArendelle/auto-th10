@@ -399,8 +399,9 @@ static void print_snapshot_human(const th10_snapshot *snapshot, bool verbose) {
                (double)laser->radian);
     }
     for (index = 0; index < snapshot->resources.size; ++index) {
-        printf("    resource[%zu] pos=(%.2f, %.2f)\n", index,
-               (double)snapshot->resources.data[index].x, (double)snapshot->resources.data[index].y);
+        const th10_resource *resource = &snapshot->resources.data[index];
+        printf("    resource[%zu] pos=(%.2f, %.2f) kind=%u\n", index, (double)resource->x, (double)resource->y,
+               (unsigned int)resource->kind);
     }
 }
 
@@ -432,8 +433,9 @@ static void print_snapshot_json(const th10_snapshot *snapshot) {
     }
     fputs("],\"resources\":[", stdout);
     for (index = 0; index < snapshot->resources.size; ++index) {
-        printf("%s[%.9g,%.9g]", index == 0 ? "" : ",", (double)snapshot->resources.data[index].x,
-               (double)snapshot->resources.data[index].y);
+        const th10_resource *resource = &snapshot->resources.data[index];
+        printf("%s[%.9g,%.9g,%u]", index == 0 ? "" : ",", (double)resource->x, (double)resource->y,
+               (unsigned int)resource->kind);
     }
     fputs("]}\n", stdout);
 }

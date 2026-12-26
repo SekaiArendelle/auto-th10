@@ -18,7 +18,7 @@ from .session import (
     SessionClosedError,
     Session,
 )
-from .types import EnemyBullet, EnemyLaser, Point, Rect, ScreenState, Snapshot
+from .types import EnemyBullet, EnemyLaser, Point, Rect, Resource, ResourceKind, ScreenState, Snapshot
 
 __all__ = [
     "Action",
@@ -33,6 +33,8 @@ __all__ = [
     "OnNameEntry",
     "Point",
     "Rect",
+    "Resource",
+    "ResourceKind",
     "Scene",
     "ScreenKind",
     "ScreenState",

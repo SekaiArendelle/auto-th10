@@ -5,7 +5,9 @@
 
 enum {
     BULLET_SLOT_COUNT = 2000,
-    RESOURCE_SLOT_COUNT = 2000,
+    /* Live 1.00a update loop at 0x41AFFA counts 0x896 slots: 150 ordinary
+     * drops followed by a 2048-slot ring for cancelled bullets. */
+    RESOURCE_SLOT_COUNT = 150 + 2048,
     MAX_LINKED_NODES = 4096,
 };
 
@@ -54,8 +56,10 @@ enum {
     LASER_WIDTH = 0x44u,
     LASER_RADIAN = 0x3Cu,
 
-    /* Resources are a fixed stride array; the loop address sits four bytes past
-     * the pair the snapshot reads, hence the bias. */
+    /* The loop points at Y, with X immediately before it. In live 1.00a,
+     * 0x41B010 checks state at Y+0x2C and 0x41B3C1 dispatches on the next
+     * word (Y+0x30), not the sprite ID at Y+0x34 which folds 10/11 to 1/4.
+     * Matched stage drops to red P, blue point and green faith icons. */
     RESOURCE_SLOTS = 0x3C4u,
     RESOURCE_STRIDE = 0x3F0u,
     RESOURCE_ACTIVE = 0x2Cu,
@@ -162,7 +166,7 @@ static void *grow_array(void *data, size_t capacity, size_t element_size, size_t
         return true;                                                                               \
     }
 
-DEFINE_APPEND(append_point, th10_point_array, th10_point)
+DEFINE_APPEND(append_resource, th10_resource_array, th10_resource)
 DEFINE_APPEND(append_rect, th10_rect_array, th10_rect)
 DEFINE_APPEND(append_bullet, th10_enemy_bullet_array, th10_enemy_bullet)
 DEFINE_APPEND(append_laser, th10_enemy_laser_array, th10_enemy_laser)
@@ -332,19 +336,24 @@ static th10_snapshot_result read_resources(th10_session *session, th10_snapshot 
     }
     address = manager + RESOURCE_SLOTS;
     for (index = 0; index < RESOURCE_SLOT_COUNT; ++index, address += RESOURCE_STRIDE) {
-        uint32_t active = 0;
-        th10_point resource;
-        if (!READ_VALUE(session, address + RESOURCE_ACTIVE, active, failure)) {
+        struct {
+            uint32_t active;
+            uint32_t kind;
+        } state;
+
+        float position[2];
+        th10_resource resource;
+        if (!READ_VALUE(session, address + RESOURCE_ACTIVE, state, failure)) {
             return failure;
         }
-        if (active == 0) {
+        if (state.active == 0) {
             continue;
         }
-        if (!READ_VALUE(session, address - RESOURCE_X_BIAS, resource.x, failure) ||
-            !READ_VALUE(session, address, resource.y, failure)) {
+        if (!READ_VALUE(session, address - RESOURCE_X_BIAS, position, failure)) {
             return failure;
         }
-        if (!append_point(&snapshot->resources, resource)) {
+        resource = (th10_resource){position[0], position[1], state.kind};
+        if (!append_resource(&snapshot->resources, resource)) {
             return allocation_failure(TH10_SNAPSHOT_RESOURCES, snapshot->resources.capacity,
                                       sizeof(*snapshot->resources.data));
         }

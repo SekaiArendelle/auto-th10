@@ -17,7 +17,7 @@ import math
 from collections import Counter
 from collections.abc import Sequence
 
-from auto_th10 import Action, EnemyBullet, EnemyLaser, Point, Rect, Snapshot
+from auto_th10 import Action, EnemyBullet, EnemyLaser, Point, Rect, Resource, Snapshot
 
 Box = tuple[float, float, float, float, float, float]
 """One hazard as the search walks it: centre x and y, half width, half height,
@@ -443,21 +443,27 @@ def attack_value(x: float, y: float, boxes: Sequence[Box]) -> float:
 
 
 def resource_value(
-    x: float, y: float, resources: Sequence[Point], *, urgency: float = 0.0
+    x: float, y: float, resources: Sequence[Resource], *, urgency: float = 0.0
 ) -> float:
     """Add a local pickup incentive to the reference's broad resource pull.
 
     Squared distance barely rewards the last few pixels of an approach. A
-    linear bonus keeps those steps competitive with aiming, but only nearby:
-    the snapshot cannot distinguish power drops from other items.
+    linear bonus keeps those steps competitive with aiming. Track the nearest
+    power drop independently so a closer point item cannot mask it.
     """
     if not resources:
         return 0.0
-    nearest = min((resource.x - x) ** 2 + (resource.y - y) ** 2 for resource in resources)
-    nearest = min(nearest, RESOURCE_RANGE_SQR)
+    nearest = RESOURCE_RANGE_SQR
+    nearest_power = math.inf
+    for resource in resources:
+        distance = (resource.x - x) ** 2 + (resource.y - y) ** 2
+        if distance < nearest:
+            nearest = distance
+        if urgency > 0.0 and distance < nearest_power and resource.is_power:
+            nearest_power = distance
     value = (RESOURCE_RANGE_SQR - nearest) / RESOURCE_RANGE_SQR
-    if urgency > 0.0:
-        value += 0.5 * urgency * max(0.0, 1.0 - math.sqrt(nearest) / 144.0)
+    if nearest_power < 144.0 ** 2:
+        value += 0.5 * urgency * (1.0 - math.sqrt(nearest_power) / 144.0)
     return value
 
 

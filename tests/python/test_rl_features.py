@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from auto_th10 import EnemyLaser, Point
+from auto_th10 import EnemyLaser, Resource, ResourceKind
 from fakes import make_bullet, make_enemy, make_snapshot, observe
 from training.rl.features import FEATURE_SCHEMA_VERSION, FeatureSpec, MemoryFeatureEncoder
 
@@ -49,7 +49,7 @@ class MemoryFeatureEncoderTests(unittest.TestCase):
             enemies=(make_enemy(-100.0, 30.0, size=20.0),),
             enemy_bullets=(make_bullet(60.0, 250.0, size=8.0, dx=2.0, dy=-4.0),),
             enemy_lasers=(EnemyLaser(40.0, 220.0, 10.0, 30.0, math.pi / 2.0),),
-            resources=(Point(70.0, 260.0),),
+            resources=(Resource(70.0, 260.0, ResourceKind.FAITH),),
         )
 
         features = MemoryFeatureEncoder(spec).encode(observe(snapshot))
