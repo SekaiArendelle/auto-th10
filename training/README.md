@@ -281,9 +281,11 @@ the backend requests polling again but never auto-resumes an unexpected menu.
 A limited run requests pause on exit; if control is lost, check the game before
 retrying. There is no foreground fallback. One episode only; no menu restart.
 The smoke test covers Easy stage 1, not all enemy/item states or endings.
-TH11 projects the straight lasers observed in stage 3 as oriented segments at
-current length, including growing tips. This approximates the danger area rather
-than reproducing the exact collision box. Unverified laser types stop the run.
+TH11 projects the moving and timed straight lasers observed in stage 3 at their
+current length and width. It includes growing tips and timed warning lines so the
+policy can move early, but drops timed beams when they begin their harmless fade.
+This approximates the danger area rather than reproducing the exact collision box.
+Unverified laser types stop the run.
 Bomb availability is estimated from whole power levels, not a cooldown signal.
 
 Use a short smoke run before a longer training session, with an unused checkpoint directory:

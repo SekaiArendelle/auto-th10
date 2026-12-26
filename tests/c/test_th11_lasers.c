@@ -31,7 +31,9 @@ static BOOL fixture_read(HANDLE process, LPCVOID address, LPVOID out, SIZE_T siz
 
 int main(void) {
     fixture scene = {0};
-    const uint32_t type = 0x494a64, next = 0x3000;
+    const uint32_t type = 0x494a64, timed = 0x494abc, next = 0x3000;
+    const uint32_t phases[] = {3, 4, 2, 5};
+    const float widths[] = {2, 8, 16, 8};
     const float origin[] = {-77, 115};
     const float geometry[][3] = {{3.125f, 7.875f, 12}, {0, 128, 16}};
     PyObject *list, *expected;
@@ -46,6 +48,19 @@ int main(void) {
     list = PyList_New(0);
     expected = Py_BuildValue("[(fffff)(fffff)]", -77., 115., 12., 7.875, 3.125, -77., 115., 16., 128., 0.);
     ok = list && expected && lasers(&scene, list) && PyObject_RichCompareBool(list, expected, Py_EQ) == 1;
+    /* A fading timed beam must not hide the moving beam after it. */
+    memcpy(scene.rows[0], &timed, sizeof(timed));
+    for (size_t i = 0; ok && i < sizeof(phases) / sizeof(phases[0]); ++i) {
+        memcpy(scene.rows[0] + 0x0c, &phases[i], sizeof(phases[i]));
+        memcpy(scene.rows[0] + 0x5c, &widths[i], sizeof(widths[i]));
+        Py_CLEAR(list);
+        Py_CLEAR(expected);
+        list = PyList_New(0);
+        expected = phases[i] == 5 ? Py_BuildValue("[(fffff)]", -77., 115., 16., 128., 0.)
+                                  : Py_BuildValue("[(fffff)(fffff)]", -77., 115., widths[i], 7.875, 3.125, -77., 115.,
+                                                  16., 128., 0.);
+        ok = list && expected && lasers(&scene, list) && PyObject_RichCompareBool(list, expected, Py_EQ) == 1;
+    }
     memset(scene.rows[1], 0, sizeof(type));
     ok = ok && !lasers(&scene, list) && PyErr_ExceptionMatches(PyExc_RuntimeError);
     if (ok)

@@ -71,6 +71,13 @@ enum {
      * and width +5c. Both started at (-76.9,114.66), length 7.875,
      * width 12, angles pi and zero, matching the opposing velocities. */
     LINE_VTABLE = 0x494a64,
+    /* Stage 3 frame 9955: a downward 360-unit beam, width 2, phase 3.
+     * Update 0x4272c0 uses the same segment fields. Phase at +0c cycles
+     * through warning (3), widening (4), active (2) and fading (5).
+     * Only 4 and 2 test collisions; keep 3 for advance warning. */
+    TIMED_LINE_VTABLE = 0x494abc,
+    TIMED_PHASE = 0x0c,
+    TIMED_FADING = 5,
     LINE_ORIGIN = 0x3c,
     LINE_ANGLE = 0x54,
     LINE_LENGTH = 0x58,
@@ -218,11 +225,17 @@ static bool lasers(HANDLE process, PyObject *list) {
         if (!READ(node, data))
             return false;
         memcpy(&vtable, data, sizeof(vtable));
-        if (vtable != LINE_VTABLE) {
+        if (vtable != LINE_VTABLE && vtable != TIMED_LINE_VTABLE) {
             PyErr_Format(PyExc_RuntimeError, "Unsupported TH11 laser type: 0x%x", vtable);
             return false;
         }
         memcpy(&node, data + LASER_NEXT, sizeof(node));
+        if (vtable == TIMED_LINE_VTABLE) {
+            uint32_t phase;
+            memcpy(&phase, data + TIMED_PHASE, sizeof(phase));
+            if (phase == TIMED_FADING)
+                continue;
+        }
         memcpy(pos, data + LINE_ORIGIN, sizeof(pos));
         memcpy(&angle, data + LINE_ANGLE, sizeof(angle));
         memcpy(&length, data + LINE_LENGTH, sizeof(length));
