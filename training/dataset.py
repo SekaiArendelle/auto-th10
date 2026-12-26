@@ -7,7 +7,7 @@ incompatible observation change introduces a new version rather than silently
 changing these rows.
 """
 
-from auto_th10 import Snapshot
+from auto_th10 import Observation, Snapshot
 
 from .loop import Step
 
@@ -54,7 +54,7 @@ def snapshot_to_dict(snapshot: Snapshot) -> dict[str, object]:
     }
 
 
-def to_row(step: Step) -> dict[str, object]:
+def to_row(step: Step[Observation]) -> dict[str, object]:
     """Serialize one complete state-action-state transition."""
     return {
         "schema_version": SCHEMA_VERSION,

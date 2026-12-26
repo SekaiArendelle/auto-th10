@@ -12,6 +12,8 @@ import json
 import pathlib
 import time
 
+from auto_th10 import Observation
+
 from . import dataset, games
 from .loop import Step, run_episodes
 from .policy import POLICIES
@@ -54,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
         output.open("w", encoding="utf-8") as stream,
     ):
 
-        def record(step: Step) -> None:
+        def record(step: Step[Observation]) -> None:
             nonlocal written
             stream.write(json.dumps(dataset.to_row(step), sort_keys=True) + "\n")
             written += 1

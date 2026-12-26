@@ -10,22 +10,21 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from auto_th import Observation as PolicyObservation
-from auto_th10 import Action, Observation, Th10Env, Transition
+from auto_th import Action, Frame, GameEnv, Observation, Transition
 
 from .policy import Policy
 
 
 @dataclass(frozen=True, slots=True)
-class Step:
+class Step[F: Frame]:
     """One transition, from the observation used to decide through its result."""
 
     episode: int
     index: int
-    observation: Observation
+    observation: F
     action: Action
     reward: float
-    next_observation: Observation
+    next_observation: F
     terminated: bool
 
 
@@ -43,36 +42,33 @@ class EpisodeResult:
     """'game_over' when the run ended, 'step_limit' when the cap was reached."""
 
 
-StepHook = Callable[[Step], None]
+type StepHook[F: Frame] = Callable[[Step[F]], None]
 EpisodeHook = Callable[[EpisodeResult], None]
-RewardFn = Callable[[Transition], float]
+type RewardFn[T: Transition] = Callable[[T], float]
 
 
-def score_delta(transition: Transition) -> float:
+def score_delta[F: Frame](transition: Transition[F]) -> float:
     """Reward a transition by the score gained across it."""
-    return float(
-        transition.next_observation.snapshot.score
-        - transition.observation.snapshot.score
-    )
+    return float(transition.next_observation.score - transition.observation.score)
 
 
 @runtime_checkable
 class _TimedPolicy(Protocol):
     """Delay committing movement history until the stage clock is known."""
 
-    def recommend(self, observation: PolicyObservation) -> Action: ...
+    def recommend(self, observation: Observation) -> Action: ...
 
     def commit(self, action: Action, *, frames: int) -> None: ...
 
 
-def run_episode(
-    env: Th10Env,
+def run_episode[F: Frame, T: Transition](
+    env: GameEnv[F, T],
     policy: Policy,
     *,
     episode: int = 0,
     max_steps: int | None = 3600,
-    reward_fn: RewardFn = score_delta,
-    on_step: StepHook | None = None,
+    reward_fn: RewardFn[T] = score_delta,
+    on_step: StepHook[F] | None = None,
 ) -> EpisodeResult:
     """Plays one episode: reset, then step until the run ends or the cap is hit.
 
@@ -93,7 +89,7 @@ def run_episode(
     try:
         while max_steps is None or steps < max_steps:
             steps += 1
-            action = choose(observation.snapshot.to_observation())
+            action = choose(observation.to_observation())
             transition = env.step(action)
             if timed is not None:
                 timed.commit(transition.action, frames=transition.frames)
@@ -130,20 +126,20 @@ def run_episode(
         episode=episode,
         steps=steps,
         frames=env.frames - first_frame,
-        score=observation.snapshot.score,
+        score=observation.score,
         total_reward=total_reward,
         ending="game_over" if terminated else "step_limit",
     )
 
 
-def run_episodes(
-    env: Th10Env,
+def run_episodes[F: Frame, T: Transition](
+    env: GameEnv[F, T],
     policy: Policy,
     episodes: int,
     *,
     max_steps: int | None = 3600,
-    reward_fn: RewardFn = score_delta,
-    on_step: StepHook | None = None,
+    reward_fn: RewardFn[T] = score_delta,
+    on_step: StepHook[F] | None = None,
     on_episode: EpisodeHook | None = None,
 ) -> list[EpisodeResult]:
     """Runs `episodes` episodes back to back and returns what each one did.

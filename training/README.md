@@ -33,13 +33,12 @@ Th10Env           actions and memory-backed transitions (python/auto_th10/env.py
 Session           process handle, memory reads, input injection
 ```
 
-The `Policy` boundary is the one that matters for the future: it takes an
-observation and returns an action, so a script and a model are interchangeable
-behind it and nothing below it changes. `Th10Env` applies that action and returns
-a transition with both observations, the applied action, elapsed game frames and
-the terminal flag. Reward belongs to the runner or training adapter consuming
-that transition. An observation carries the complete memory snapshot; the PPO
-feature encoder turns its variable-length entity lists into the fixed tuple
+The scripted loop accepts `GameEnv[F, T]` for backend frames `F` and transitions `T`.
+Only `frame.to_observation()` reaches the policy. A transition keeps both original
+frames, the applied action, elapsed game frames and the terminal flag. The runner
+uses the frame's score for its default reward; recording hooks can still access
+backend-specific fields. For TH10 the frame carries the complete memory snapshot;
+the PPO feature encoder turns its variable-length entity lists into the fixed tuple
 consumed by a model.
 
 Two facts about the layer underneath are worth knowing here rather than reading

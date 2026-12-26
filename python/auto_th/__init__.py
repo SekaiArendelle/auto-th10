@@ -2,10 +2,12 @@
 
 from dataclasses import dataclass
 from enum import IntFlag, auto
+from typing import Protocol
 
 __all__ = [
     "Action", "DEFAULT_MOVEMENT", "EnemyBullet", "EnemyLaser", "Inventory", "Movement",
     "Observation", "Pickup", "PickupEffect", "Point", "Rect",
+    "Frame", "GameEnv", "Transition",
 ]
 
 
@@ -107,3 +109,41 @@ class Observation:
     enemy_lasers: tuple[EnemyLaser, ...]
     pickups: tuple[Pickup, ...]
     movement: Movement
+
+
+class Frame(Protocol):
+    """Backend frame retained for recorders; only its projection reaches a policy."""
+
+    @property
+    def score(self) -> int: ...
+
+    def to_observation(self) -> Observation: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Transition[F: Frame]:
+    """One applied action and the game state on both sides of it.
+
+    `frames` is actual progress of the stage clock. It can be zero when the
+    terminal snapshot is discovered after that clock has already frozen; a
+    reward model that charges per decision can impose its own minimum.
+    """
+
+    observation: F
+    action: Action
+    next_observation: F
+    frames: int
+    terminated: bool
+
+
+class GameEnv[F: Frame, T: Transition = Transition[F]](Protocol):
+    """Only operations required for scripted episodes, not menu or training controls."""
+
+    @property
+    def frames(self) -> int: ...
+
+    def reset(self) -> F: ...
+
+    def step(self, action: Action) -> T: ...
+
+    def stop(self) -> None: ...
