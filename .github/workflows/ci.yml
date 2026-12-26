@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows (MinGW-w64)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: prefix-dev/setup-pixi@a0af7a228712d6121d37aba47adf55c1332c9c2e # v0.9.4
+        with:
+          pixi-version: '0.82.1'
+          locked: true
+          cache: true
+
+      - name: Check lockfile
+        run: pixi lock --check
+
+      - name: Build and test Debug
+        run: pixi run --locked test-c --no-tests=error
+
+      - name: Build Release
+        run: pixi run --locked build-release
+
+      - name: Test Release
+        run: pixi run --locked ctest --test-dir build/release --output-on-failure --no-tests=error
+
+      - name: Run Python tests
+        run: pixi run --locked test-python
+
+      - name: Run GCC static analysis
+        run: pixi run --locked analyze

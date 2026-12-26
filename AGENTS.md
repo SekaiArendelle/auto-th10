@@ -179,6 +179,18 @@ Keep automated tests independent of the game. Use `pixi run analyze` for native 
 `pixi run bench-policy` to compare decision latency when changing per-frame policy work.
 For documentation-only changes, check links, examples and the diff instead.
 
+[Windows CI](.github/workflows/ci.yml) runs on pushes and pull requests to `main` and supports manual runs.
+To reproduce its checks locally with Pixi 0.82.1, run from the repository root:
+
+```powershell
+pixi lock --check
+pixi run --locked test-c --no-tests=error
+pixi run --locked build-release
+pixi run --locked ctest --test-dir build/release --output-on-failure --no-tests=error
+pixi run --locked test-python
+pixi run --locked analyze
+```
+
 ### Live game verification
 
 Read [docs/game-ui.md](./docs/game-ui.md) before driving the UI. Build with `pixi run build`, then use

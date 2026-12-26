@@ -1,5 +1,7 @@
 # auto-th10
 
+[![CI](https://github.com/SekaiArendelle/auto-th10/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SekaiArendelle/auto-th10/actions/workflows/ci.yml)
+
 An experimental project for reading and controlling *Touhou Shin Giant Youma* (東方風神録) via Win32 API. The project consists of a pure C core, a Python C API extension module, and subsequent data collection and model training code.
 
 ## Directory Structure
