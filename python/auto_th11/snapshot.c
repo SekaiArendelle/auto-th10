@@ -9,7 +9,11 @@ enum {
     SCORE = 0x4a56e4,
     POWER = 0x4a56e8,
     LIVES = 0x4a5718,
-    CLOCK_FRAME = 0x4a5738,
+    /* Ghidra: 0x4207ee increments this alongside the game-thread timer.
+     * The adjacent 0x4a5738 also resets mid-stage (e.g. 0x41d339).
+     * Live stage 1: this and the thread timer advanced 3345 -> 3359
+     * while the adjacent counter went 0 -> 14; pause froze both. */
+    CLOCK_FRAME = 0x4a5734,
     MAX_POWER = 0x4a5748,
     POWER_UNIT = 0x4a574c,
     /* 0x4576d3 branches away from GetKeyboardState on bit 10. Clear in the

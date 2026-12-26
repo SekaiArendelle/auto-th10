@@ -169,8 +169,10 @@ class Th11Env:
                     session.set_input(action)
                     while state.playing and state.clock <= pressed_at:
                         now = time.monotonic()
-                        if now >= deadline or state.clock < pressed_at:
-                            raise TimeoutError("TH11 stage clock stalled or reset")
+                        if state.clock < pressed_at:
+                            raise RuntimeError(f"TH11 stage clock reset: {pressed_at} -> {state.clock}")
+                        if now >= deadline:
+                            raise TimeoutError(f"TH11 stage clock stalled for 1s: {state}")
                         # A focus change may disable polling during the hold. Retry only
                         # on a stalled clock, never toggle an unexpected pause menu.
                         if now >= refresh:

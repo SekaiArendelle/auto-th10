@@ -70,6 +70,33 @@ class Th11Tests(unittest.TestCase):
                 wait.assert_called_once()
             self.assertEqual(transition.frames, 5)
 
+    def test_clock_reset_during_hold_is_not_a_polling_timeout(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        with Th11Env() as env:
+            env.reset()
+
+            def reset_on_left(action: Action) -> None:
+                if action == Action.LEFT:
+                    self.session.status.return_value = (0, 0, 0, 1)
+                else:
+                    self.apply(action)
+
+            self.session.set_input.side_effect = reset_on_left
+            with self.assertRaisesRegex(RuntimeError, "stage clock reset: 10 -> 0"):
+                env.step(Action.LEFT)
+            self.session.stop.assert_called_once()
+            self.assertEqual(self.session.status.return_value, (0, 3, 0, 1))
+
+    def test_stalled_clock_reports_state_and_releases_input(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        with Th11Env() as env:
+            env.reset()
+            with patch("auto_th11.time.monotonic", side_effect=[0, 0.01, 1, 1, 1]):
+                with self.assertRaisesRegex(TimeoutError, "stalled.*clock=10"):
+                    env.step(Action.SHOOT)
+            self.session.stop.assert_called_once()
+            self.session.set_input.assert_called_with(Action.NONE)
+
     def test_stalled_hold_refreshes_polling(self) -> None:
         self.session.set_input.side_effect = self.apply
         with Th11Env() as env:
