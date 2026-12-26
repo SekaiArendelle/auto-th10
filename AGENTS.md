@@ -71,6 +71,8 @@ scikit-build-core and clang-format. Do not install a separate compiler, CMake or
   conditional work conditional. Share snapshot-wide calculations across candidate actions where practical.
 - Distinguish measured values from tuning choices. For empirical parameters, record the evidence and its scope;
   for heuristics, explain the tradeoff rather than presenting them as game mechanics.
+- Prefer local state and explicit dependencies. Eliminate unnecessary state first. Return values directly or use
+  output parameters where appropriate; do not bundle unrelated dependencies into a catch-all context.
 
 ### Lifetimes and ownership
 
@@ -80,7 +82,7 @@ A resource has one owner, which constructs and releases it.
   through `th10_close`, `Th10Env.close`, or `tp_dealloc`. Do not inject prebuilt owned resources or add `_owns_session`
   flags. Tests patch the constructor the owner calls; see `make_environment()` in `tests/python/fakes.py`.
 - **Ownership transfer invalidates the old holder.** In C, assign the pointer to the new holder and set the old one to
-  `NULL` at the transfer site. Callers track their own pointer state, as `th10ctl` does with `g_session`.
+  `NULL` at the transfer site. Callers track their own pointer state.
 - **C destruction follows the storage lifetime.** Call `th10_close()` once: it frees the session, and the pointer is
   invalid afterward. It does not clear the caller's variable. `th10_snapshot_destroy()` may be repeated because it
   empties the caller's struct without freeing that struct. No session-move helper is needed.
@@ -95,6 +97,11 @@ A resource has one owner, which constructs and releases it.
 
 C17 throughout. Keep all targets warning-free.
 
+- Prefer automatic storage, including for local constants. Avoid mutable globals and function-local statics.
+  Shared immutable tables and verified addresses may use file-scope `static const`.
+- Pass small scalar inputs by value. Use pointers for borrowed objects and output parameters.
+- Pass caller-owned callback state through user data. If an API has no context parameter, minimize shared state
+  and document its lifetime and synchronization.
 - **Public API naming and shape** – public symbols carry the `th10_` prefix, types are `th10_something`, enum members
   are `TH10_SOMETHING`, internal helpers are `static` and unprefixed. `include/auto_th10/auto_th10.h` is a C header
   that is also consumed by C++: keep the `extern "C"` guard and include guards (`AUTO_TH10_..._H`).
