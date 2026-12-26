@@ -141,6 +141,22 @@ static bool append(PyObject *list, PyObject *row) {
     return result == 0;
 }
 
+static bool valid_pair(const float pair[2], const char *field) {
+    if (isfinite(pair[0]) && isfinite(pair[1]))
+        return true;
+    PyErr_Format(PyExc_RuntimeError, "Non-finite TH11 %s", field);
+    return false;
+}
+
+static bool valid_size(const float size[2], const char *field) {
+    if (!valid_pair(size, field))
+        return false;
+    if (size[0] >= 0 && size[1] >= 0)
+        return true;
+    PyErr_Format(PyExc_RuntimeError, "Negative TH11 %s", field);
+    return false;
+}
+
 static bool enemies(HANDLE process, PyObject *list) {
     uint32_t manager, node;
     if (!object(process, ENEMIES, &manager) || !READ(manager + HEAD, node))
@@ -158,6 +174,7 @@ static bool enemies(HANDLE process, PyObject *list) {
         if (flags & 0x20)
             continue;
         if (!READ(links[0] + ENEMY_POS, pos) || !READ(links[0] + ENEMY_SIZE, size) ||
+            !valid_pair(pos, "enemy position") || !valid_size(size, "enemy size") ||
             !append(list, Py_BuildValue("(ffff)", pos[0], pos[1], size[0], size[1])))
             return false;
     }
@@ -184,6 +201,9 @@ static bool projectiles(HANDLE process, PyObject *bullets, PyObject *items) {
             memcpy(pos, slot + BULLET_POS, sizeof(pos));
             memcpy(velocity, slot + VELOCITY, sizeof(velocity));
             memcpy(size, slot + HITBOX, sizeof(size));
+            if (!valid_pair(pos, "bullet position") || !valid_pair(velocity, "bullet velocity") ||
+                !valid_size(size, "bullet hitbox"))
+                return false;
             if (!append(bullets, Py_BuildValue("(ffffff)", pos[0], pos[1], size[0], size[1], velocity[0], velocity[1])))
                 return false;
         }
@@ -203,7 +223,7 @@ static bool projectiles(HANDLE process, PyObject *bullets, PyObject *items) {
                 continue;
             memcpy(pos, slot + ITEM_POS, sizeof(pos));
             memcpy(&kind, slot + KIND, sizeof(kind));
-            if (!append(items, Py_BuildValue("(ffi)", pos[0], pos[1], kind)))
+            if (!valid_pair(pos, "item position") || !append(items, Py_BuildValue("(ffi)", pos[0], pos[1], kind)))
                 return false;
         }
     }
@@ -245,6 +265,16 @@ static bool lasers(HANDLE process, PyObject *list) {
             PyErr_SetString(PyExc_RuntimeError, "Invalid TH11 line laser geometry");
             return false;
         }
+        /* 0x4272c0 passes w - (16 + w)/3 for timed widths >= 32 to
+         * 0x432070, which halves it. Project to the shared quarter-width
+         * convention. Moving lines (0x425cc0) stay conservative as-is. */
+        if (vtable == TIMED_LINE_VTABLE && width > 32) {
+            width = 2 * (width - (16 + width) / 3);
+            if (!isfinite(width)) {
+                PyErr_SetString(PyExc_RuntimeError, "Invalid TH11 timed laser width");
+                return false;
+            }
+        }
         /* Include growing beams and both tips conservatively, even before
          * the game's length threshold for collision checks. */
         if (!append(list, Py_BuildValue("(fffff)", pos[0], pos[1], width, length, angle)))
@@ -260,6 +290,8 @@ PyObject *th11_snapshot(HANDLE process) {
     PyObject *targets, *bullets, *items, *beams, *result = NULL;
     if (!object(process, PLAYER, &player) || !READ(player + POSITION, pos) || !READ(player + SPEED, speeds) ||
         !READ(SCORE, score) || !READ(POWER, power) || !READ(MAX_POWER, maximum) || !READ(POWER_UNIT, unit))
+        return NULL;
+    if (!valid_pair(pos, "player position"))
         return NULL;
     targets = PyList_New(0);
     bullets = PyList_New(0);

@@ -32,8 +32,11 @@ static BOOL fixture_read(HANDLE process, LPCVOID address, LPVOID out, SIZE_T siz
 int main(void) {
     fixture scene = {0};
     const uint32_t type = 0x494a64, timed = 0x494abc, next = 0x3000;
-    const uint32_t phases[] = {3, 4, 2, 5};
-    const float widths[] = {2, 8, 16, 8};
+    const uint32_t phases[] = {3, 4, 2, 2, 2, 5};
+    const float widths[] = {2, 8, 16, 32, 56, 8};
+    /* A 56-wide timed beam hits 16 units to either side, not 14. */
+    const float projected[] = {2, 8, 16, 32, 64, 8};
+    const float offscreen[] = {-250, 510}, stationary[] = {0, 0}, invalid[] = {0, NAN};
     const float origin[] = {-77, 115};
     const float geometry[][3] = {{3.125f, 7.875f, 12}, {0, 128, 16}};
     PyObject *list, *expected;
@@ -57,10 +60,17 @@ int main(void) {
         Py_CLEAR(expected);
         list = PyList_New(0);
         expected = phases[i] == 5 ? Py_BuildValue("[(fffff)]", -77., 115., 16., 128., 0.)
-                                  : Py_BuildValue("[(fffff)(fffff)]", -77., 115., widths[i], 7.875, 3.125, -77., 115.,
-                                                  16., 128., 0.);
+                                  : Py_BuildValue("[(fffff)(fffff)]", -77., 115., projected[i], 7.875, 3.125, -77.,
+                                                  115., 16., 128., 0.);
         ok = list && expected && lasers(&scene, list) && PyObject_RichCompareBool(list, expected, Py_EQ) == 1;
     }
+    ok = ok && valid_pair(offscreen, "position") && valid_pair(stationary, "velocity") &&
+         !valid_pair(invalid, "velocity") && PyErr_ExceptionMatches(PyExc_RuntimeError);
+    if (ok)
+        PyErr_Clear();
+    ok = ok && !valid_size(offscreen, "size") && PyErr_ExceptionMatches(PyExc_RuntimeError);
+    if (ok)
+        PyErr_Clear();
     memset(scene.rows[1], 0, sizeof(type));
     ok = ok && !lasers(&scene, list) && PyErr_ExceptionMatches(PyExc_RuntimeError);
     if (ok)
