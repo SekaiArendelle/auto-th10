@@ -119,11 +119,15 @@ class Th11Env:
                 self._session.close()
                 self._closed = True
 
-    def _toggle(self, *, resume: bool) -> None:
+    def _toggle(self, *, resume: bool, previous: Frame | None = None) -> None:
         session = self._session
         state = status(session)
-        if not resume and (state.clock == 0 or state.menu is None):
-            return
+        if not resume:
+            if state.clock == 0 or state.menu is None:
+                return
+            # Recheck just before Escape: loading can start during stop().
+            if previous and state.stage == previous.stage + 1 and state.clock <= _DEFERRED_SETUP_FRAME:
+                return
         if not (state.resumable if resume else state.playing):
             raise RuntimeError(f"Unexpected TH11 pause state: {state}")
         try:
@@ -167,6 +171,7 @@ class Th11Env:
     def stop(self) -> None:
         if self._closed:
             raise RuntimeError("TH11 environment closed")
+        previous = self._current
         self._current = None
         if self._attached:
             try:
@@ -174,7 +179,7 @@ class Th11Env:
                 state = status(self._session)
                 # Loading can look like gameplay, but Escape cannot pause it.
                 if state.playing and state.clock > 0:
-                    self._toggle(resume=False)
+                    self._toggle(resume=False, previous=previous)
             finally:
                 self._session.stop()
                 self._attached = False

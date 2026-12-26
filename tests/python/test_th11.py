@@ -149,6 +149,20 @@ class Th11Tests(unittest.TestCase):
             self.session.set_input.assert_called_once_with(Action.NONE)
             self.session.stop.assert_called_once()
 
+    def test_interrupted_deferred_setup_detaches_without_escape(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        self.session.status.return_value = (12000, 3, 0, 2, 3)
+        with Th11Env() as env:
+            env.reset()
+            self.session.set_input.reset_mock()
+            self.session.status.return_value = (30, 0, 0, 2, 4)
+            with patch("auto_th11.time.sleep", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt) as caught:
+                    env.step(Action.LEFT)
+            self.assertFalse(getattr(caught.exception, "__notes__", ()))
+            self.session.set_input.assert_called_once_with(Action.NONE)
+            self.session.stop.assert_called_once()
+
     def test_stage_changed_during_decision_skips_stale_action(self) -> None:
         self.session.set_input.side_effect = self.apply
         self.session.status.return_value = (1000, 3, 0, 1, 1)
