@@ -33,13 +33,12 @@ Th10Env           actions and memory-backed transitions (python/auto_th10/env.py
 Session           process handle, memory reads, input injection
 ```
 
-The `Policy` boundary is the one that matters for the future: it takes an
-observation and returns an action, so a script and a model are interchangeable
-behind it and nothing below it changes. `Th10Env` applies that action and returns
-a transition with both observations, the applied action, elapsed game frames and
-the terminal flag. Reward belongs to the runner or training adapter consuming
-that transition. An observation carries the complete memory snapshot; the PPO
-feature encoder turns its variable-length entity lists into the fixed tuple
+The scripted loop accepts `GameEnv[F, T]` for backend frames `F` and transitions `T`.
+Only `frame.to_observation()` reaches the policy. A transition keeps both original
+frames, the applied action, elapsed game frames and the terminal flag. The runner
+uses the frame's score for its default reward; recording hooks can still access
+backend-specific fields. For TH10 the frame carries the complete memory snapshot;
+the PPO feature encoder turns its variable-length entity lists into the fixed tuple
 consumed by a model.
 
 Two facts about the layer underneath are worth knowing here rather than reading
@@ -164,6 +163,15 @@ measured now (`docs/game-ui.md`): the grid is 13 cells per row, `終` is its las
 cell, and the cursor is readable, which is all a sequence needs to walk it. What is
 still not modelled is the name itself - nothing types into the grid.
 
+## Policy observations
+
+The episode loop keeps the original TH10 frame for recordings and RL. Before a
+scripted decision, `Snapshot.to_observation()` projects it to `auto_th.Observation`.
+The policy sees logical coordinates, movement limits and speeds per game frame,
+pickup effects and bomb reserves, not an executable name, raw item IDs or the
+cost of a bomb. Hazard tuples are shared. Unknown readiness permits an affordable
+bomb request subject to the policy cooldown; an explicit refusal blocks it.
+
 ## The evasive policy
 
 `EvasivePolicy` is the scripted player. Every frame it enumerates the key
@@ -246,11 +254,14 @@ These entry points require a [verified TH10 executable](../README.md#manual-test
 already running in a live stage entered by hand. They use the background-input bridge:
 
 ```powershell
-pixi run python -m training.evaluate --episodes 3 --policy evasive
-pixi run python -m training.collect --out runs/first.jsonl
+pixi run play --game th10 --episodes 3 --policy evasive
+pixi run python -m training.collect --game th10 --out runs/first.jsonl
 pixi run python -m training.train
 pixi run python -m training.evaluate_model --checkpoint runs/policy/latest.pt
 ```
+
+For scripted play and collection, `--game` defaults to `th10`, currently the only
+verified backend. Other names are rejected before opening a session.
 
 Use a short smoke run before a longer training session, with an unused checkpoint directory:
 

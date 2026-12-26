@@ -8,7 +8,7 @@ from unittest import mock
 
 from auto_th10 import Action, NotInStage, Resource
 from fakes import make_bullet, make_enemy, make_laser, make_snapshot, observe
-from training import collect, evaluate
+from training import collect, evaluate, games
 from training.dataset import SCHEMA_VERSION, to_row
 from training.loop import EpisodeResult, Step
 
@@ -17,9 +17,34 @@ class EvaluateTests(unittest.TestCase):
     def test_the_documented_defaults_are_the_real_ones(self) -> None:
         args = evaluate.build_parser().parse_args([])
 
+        self.assertEqual(args.game, "th10")
         self.assertEqual(args.policy, "evasive")
         self.assertEqual(args.episodes, 1)
         self.assertIsNone(args.max_steps)
+
+    def test_explicit_th10_runs_with_the_selected_environment(self) -> None:
+        with (
+            mock.patch.object(games, "Th10Env") as constructor,
+            mock.patch.object(evaluate, "run_episodes") as run,
+        ):
+            self.assertEqual(evaluate.main(["--game", "th10"]), 0)
+
+        constructor.assert_called_once()
+        run.assert_called_once()
+        self.assertIs(run.call_args.args[0], constructor.return_value.__enter__.return_value)
+
+    def test_unavailable_game_is_rejected_before_opening_an_environment(self) -> None:
+        with (
+            mock.patch.object(games, "Th10Env") as constructor,
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            self.assertRaises(SystemExit) as error,
+        ):
+            evaluate.main(["--game", "th11"])
+
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("--game", stderr.getvalue())
+        self.assertIn("th11", stderr.getvalue())
+        constructor.assert_not_called()
 
     def test_the_json_report_is_one_object_per_episode_plus_a_summary(self) -> None:
         results = [
@@ -51,7 +76,7 @@ class EvaluateTests(unittest.TestCase):
         env.__enter__.return_value = env
 
         with (
-            mock.patch.object(evaluate, "Th10Env", return_value=env),
+            mock.patch.object(games, "Th10Env", return_value=env),
             mock.patch.object(
                 evaluate,
                 "run_episodes",
@@ -137,7 +162,7 @@ class CollectTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = pathlib.Path(directory) / "rows.jsonl"
             with (
-                mock.patch.object(collect, "Th10Env", return_value=env),
+                mock.patch.object(games, "Th10Env", return_value=env),
                 mock.patch.object(
                     collect,
                     "run_episodes",
@@ -145,7 +170,7 @@ class CollectTests(unittest.TestCase):
                 ),
                 self.assertRaisesRegex(NotInStage, "lost stage"),
             ):
-                collect.main(["--out", str(output)])
+                collect.main(["--game", "th10", "--out", str(output)])
 
         env.__exit__.assert_called_once()
 

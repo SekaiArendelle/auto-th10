@@ -1,6 +1,8 @@
 """The fixed shooting rule shared by scripted and learned policies."""
 
-from auto_th10 import Action, Snapshot
+from typing import Protocol
+
+from auto_th import Action, EnemyBullet, EnemyLaser, Point, Rect
 
 DIALOGUE_BULLET_RADIUS = 33.0
 """How close a bullet has to be before a quiet screen counts as combat.
@@ -10,7 +12,23 @@ before using an empty result as its dialogue heuristic: 4 * 4.5 + 15 = 33.
 """
 
 
-def shoot_action(snapshot: Snapshot, decision: int) -> Action:
+class CombatView(Protocol):
+    """Shared by raw RL frames and scripted observations, without converting drops."""
+
+    @property
+    def player(self) -> Point: ...
+
+    @property
+    def enemies(self) -> tuple[Rect, ...]: ...
+
+    @property
+    def enemy_bullets(self) -> tuple[EnemyBullet, ...]: ...
+
+    @property
+    def enemy_lasers(self) -> tuple[EnemyLaser, ...]: ...
+
+
+def shoot_action(snapshot: CombatView, decision: int) -> Action:
     """Hold shoot in combat, or tap it every other decision in dialogue.
 
     The game exposes no dialogue state in the snapshot. TH10AI's practical

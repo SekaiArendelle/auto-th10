@@ -22,6 +22,8 @@ import time
 from dataclasses import dataclass
 from enum import Enum, auto
 
+from auto_th import Observation as PolicyObservation, Transition as GameTransition
+
 from . import restart
 from .session import Action, GameplayNotActive, Scene, ScreenKind, Session
 from .types import Snapshot
@@ -122,21 +124,18 @@ class Observation:
 
     snapshot: Snapshot
 
+    @property
+    def score(self) -> int:
+        return self.snapshot.score
 
-@dataclass(frozen=True, slots=True)
-class Transition:
-    """One applied action and the game state on both sides of it.
+    def to_observation(self) -> PolicyObservation:
+        return self.snapshot.to_observation()
 
-    `frames` is actual progress of the stage clock. It can be zero when the
-    terminal snapshot is discovered after that clock has already frozen; a
-    reward model that charges per decision can impose its own minimum.
-    """
 
-    observation: Observation
-    action: Action
-    next_observation: Observation
-    frames: int
-    terminated: bool
+class Transition(GameTransition[Observation]):
+    """Preserve the concrete TH10 transition type for existing consumers."""
+
+    __slots__ = ()
 
 
 class _Phase(Enum):

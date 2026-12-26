@@ -18,4 +18,4 @@ cmake.build-type = "Release"
 cmake.args = ["-G", "Ninja"]
 build-dir = "build/python-ninja/{wheel_tag}"
 editable.rebuild = true
-wheel.packages = ["python/auto_th10"]
+wheel.packages = ["python/auto_th", "python/auto_th10"]

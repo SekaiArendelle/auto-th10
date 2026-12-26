@@ -1,6 +1,8 @@
 import os
-from enum import IntFlag, StrEnum
+from enum import StrEnum
 from types import TracebackType
+
+from auto_th import Action
 
 from . import _native
 from .types import ScreenState, Snapshot
@@ -13,18 +15,6 @@ GameplayNotActive = _native.GameplayNotActive
 
 SessionClosedError = _native.SessionClosedError
 """Raised when a closed session is used again."""
-
-
-class Action(IntFlag):
-    NONE = _native.NONE
-    LEFT = _native.LEFT
-    RIGHT = _native.RIGHT
-    UP = _native.UP
-    DOWN = _native.DOWN
-    SHOOT = _native.SHOOT
-    FOCUS = _native.FOCUS
-    BOMB = _native.BOMB
-    ESCAPE = _native.ESCAPE
 
 
 class Scene(StrEnum):

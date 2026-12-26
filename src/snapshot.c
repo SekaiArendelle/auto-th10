@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "common/snapshot_array.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -88,17 +89,13 @@ static bool read_value(th10_session *session, uintptr_t address, void *output, s
 #define READ_VALUE(session, address, value, failure) \
     read_value((session), (uintptr_t)(address), &(value), sizeof(value), &(failure))
 
-static size_t next_capacity(size_t capacity) {
-    return capacity == 0 ? 16u : (capacity > SIZE_MAX / 2u ? SIZE_MAX : capacity * 2u);
-}
-
 static th10_snapshot_result allocation_failure(th10_snapshot_array array, size_t capacity,
                                                size_t element_size) {
     return (th10_snapshot_result){
         .tag = TH10_SNAPSHOT_ALLOCATION_FAILED,
         .value.allocation_failed = {
             .array = array,
-            .requested_capacity = next_capacity(capacity),
+            .requested_capacity = snapshot_next_capacity(capacity),
             .element_size = element_size,
         },
     };
@@ -136,42 +133,10 @@ void th10_snapshot_destroy(th10_snapshot *snapshot) {
     memset(snapshot, 0, sizeof(*snapshot));
 }
 
-static void *grow_array(void *data, size_t capacity, size_t element_size, size_t *new_capacity) {
-    const size_t capacity_candidate = next_capacity(capacity);
-    void *new_data;
-
-    if (capacity_candidate == SIZE_MAX || capacity_candidate > SIZE_MAX / element_size) {
-        return NULL;
-    }
-    new_data = realloc(data, capacity_candidate * element_size);
-    if (new_data != NULL) {
-        *new_capacity = capacity_candidate;
-    }
-    return new_data;
-}
-
-#define DEFINE_APPEND(name, array_type, value_type)                                                \
-    static bool name(array_type *array, value_type value) {                                        \
-        if (array->size == array->capacity) {                                                       \
-            size_t new_capacity = 0;                                                               \
-            void *new_data = grow_array(array->data, array->capacity, sizeof(*array->data),         \
-                                        &new_capacity);                                             \
-            if (new_data == NULL) {                                                                \
-                return false;                                                                      \
-            }                                                                                      \
-            array->data = (value_type *)new_data;                                                   \
-            array->capacity = new_capacity;                                                        \
-        }                                                                                          \
-        array->data[array->size++] = value;                                                        \
-        return true;                                                                               \
-    }
-
-DEFINE_APPEND(append_resource, th10_resource_array, th10_resource)
-DEFINE_APPEND(append_rect, th10_rect_array, th10_rect)
-DEFINE_APPEND(append_bullet, th10_enemy_bullet_array, th10_enemy_bullet)
-DEFINE_APPEND(append_laser, th10_enemy_laser_array, th10_enemy_laser)
-
-#undef DEFINE_APPEND
+TH_DEFINE_APPEND(append_resource, th10_resource_array, th10_resource)
+TH_DEFINE_APPEND(append_rect, th10_rect_array, th10_rect)
+TH_DEFINE_APPEND(append_bullet, th10_enemy_bullet_array, th10_enemy_bullet)
+TH_DEFINE_APPEND(append_laser, th10_enemy_laser_array, th10_enemy_laser)
 
 static th10_snapshot_result read_player(th10_session *session, th10_snapshot *snapshot) {
     th10_snapshot_result failure;

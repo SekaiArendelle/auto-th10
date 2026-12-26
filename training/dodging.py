@@ -2,7 +2,7 @@
 
 A policy that only reacts to how close a bullet is cannot really dodge: what
 matters is where the bullet will be while the player is there, and where the
-player could be instead. Both questions are arithmetic over a Snapshot, so they
+player could be instead. Both questions are arithmetic over an Observation, so they
 live here as pure functions - which is also what lets them be tested without a
 game and without a policy.
 
@@ -17,23 +17,34 @@ import math
 from collections import Counter
 from collections.abc import Sequence
 
-from auto_th10 import Action, EnemyBullet, EnemyLaser, Point, Rect, Resource, Snapshot
+from auto_th import (
+    DEFAULT_MOVEMENT,
+    Action,
+    EnemyBullet,
+    EnemyLaser,
+    Movement,
+    Observation,
+    Pickup,
+    Point,
+    Rect,
+)
 
 Box = tuple[float, float, float, float, float, float]
 """One hazard as the search walks it: centre x and y, half width, half height,
 and the distance it travels per frame in x and y."""
 
-FOCUS_SPEED = 2.0
-NORMAL_SPEED = 4.5
+# Default movement aliases retained for RL callers.
+FOCUS_SPEED = DEFAULT_MOVEMENT.focus_speed
+NORMAL_SPEED = DEFAULT_MOVEMENT.normal_speed
 """The player's speed per frame with and without the focus key held
 (GameManager.cpp's `playerSpeed[2] = {4.5, 2.0}`, in playfield pixels)."""
 
 HALF_WIDTH = 200.0
 """Reference map scale for position scoring, not the movement boundary."""
 
-PLAYER_X_LIMIT = 184.0
-PLAYER_TOP = 32.0
-PLAYER_BOTTOM = 432.0
+PLAYER_X_LIMIT = DEFAULT_MOVEMENT.x_limit
+PLAYER_TOP = DEFAULT_MOVEMENT.top
+PLAYER_BOTTOM = DEFAULT_MOVEMENT.bottom
 """Reimu A, TH10 1.00a Easy: held each direction until successive live
 snapshots stopped moving on that axis. Predicting travel past these edges
 can make a stationary player look like they escaped a bullet."""
@@ -55,12 +66,9 @@ next-frame position and velocity at this scale (rounded to 0.01), against
 SCAN_RADIUS = 150.0
 MAX_HAZARDS = 24
 """Where the hazards are cut off. A hard stage holds hundreds of bullets and the
-search runs every frame in Python, so it looks at the nearest few. The radius
-covers everything that can arrive inside `horizon`: twelve frames of the player's
-own movement is about 54 px, and a bullet that is going to reach the band from
-further out than this would have to cross 150 px in those frames, over 12 px per
-frame, faster than anything this game fires. That bound assumes one bullet step
-per frame, so it is worth re-checking if `BULLET_LEAD` is ever measured."""
+search runs every frame in Python, so it looks at the nearest few. The reference
+radius budgets 54 px for player travel over 12 frames and 96 px for approaching
+hazards. It is a performance heuristic, not a guarantee against fast shots."""
 
 BOMB_FRAMES = 3
 """How soon every candidate move has to be hit before a bomb is worth it."""
@@ -173,7 +181,7 @@ def laser_box(laser: EnemyLaser) -> Box:
     return box((left + right) / 2.0, (top + bottom) / 2.0, (right - left) / 2.0, (bottom - top) / 2.0)
 
 
-def ring_target(snapshot: Snapshot, horizon: int) -> Point | None:
+def ring_target(snapshot: Observation, horizon: int) -> Point | None:
     """Stream around a central shooter while rigid rings are in flight.
 
     A translating ring shares one velocity, unlike a radial burst. Look for
@@ -183,7 +191,8 @@ def ring_target(snapshot: Snapshot, horizon: int) -> Point | None:
     if len(snapshot.enemies) != 1 or snapshot.enemy_lasers or len(snapshot.enemy_bullets) < 24:
         return None
     enemy = snapshot.enemies[0]
-    room = min(PLAYER_X_LIMIT - abs(enemy.x), enemy.y - PLAYER_TOP, PLAYER_BOTTOM - enemy.y)
+    movement = snapshot.movement
+    room = min(movement.x_limit - abs(enemy.x), enemy.y - movement.top, movement.bottom - enemy.y)
     if room < 140.0:
         return None
     groups: dict[tuple[float, float], list[EnemyBullet]] = {}
@@ -206,17 +215,18 @@ def ring_target(snapshot: Snapshot, horizon: int) -> Point | None:
         if len(sectors) == 8:
             # Keep turning in one direction instead of reversing over the
             # previous volley. Leave enough room for a sidestep at the wall.
-            orbit = room - FOCUS_SPEED * horizon
+            travel = movement.focus_speed * horizon
+            orbit = room - travel
             if orbit <= radius:
                 continue
             angle = math.atan2(snapshot.player.y - enemy.y, snapshot.player.x - enemy.x)
-            angle += FOCUS_SPEED * horizon / orbit
+            angle += travel / orbit
             return Point(enemy.x + orbit * math.cos(angle), enemy.y + orbit * math.sin(angle))
     return None
 
 
 def ring_forecast(
-    player: Point, boxes: Sequence[Box], horizon: int, margin: float
+    player: Point, boxes: Sequence[Box], horizon: int, margin: float, *, movement: Movement = DEFAULT_MOVEMENT
 ) -> tuple[Box, ...]:
     """Sample the next wave beyond the hard collision horizon for scoring only.
 
@@ -224,8 +234,8 @@ def ring_forecast(
     while the player is choosing the next direction. Freeze each sample,
     padding it by the distance a focused player can move in one walk.
     """
-    buffer = FOCUS_SPEED * horizon + margin
-    reach = NORMAL_SPEED * horizon
+    buffer = movement.focus_speed * horizon + margin
+    reach = movement.normal_speed * horizon
     samples = []
     for frame in (horizon + 6, horizon + 12, horizon + 18):
         for x, y, w, h, dx, dy in boxes:
@@ -250,7 +260,7 @@ def _reaches(x: float, y: float, hazard: Box, radius: float) -> bool:
 
 
 def boxes_from(
-    snapshot: Snapshot,
+    snapshot: Observation,
     *,
     lead: float = BULLET_LEAD,
     radius: float = SCAN_RADIUS,
@@ -296,14 +306,14 @@ Beam = tuple[float, float, float, float, float, float, float]
 
 
 def laser_paths(
-    snapshot: Snapshot, previous: Sequence[EnemyLaser], elapsed: int, horizon: int, margin: float
+    snapshot: Observation, previous: Sequence[EnemyLaser], elapsed: int, horizon: int, margin: float
 ) -> tuple[Beam, ...]:
     """Track unambiguous translating segments; rotating or new beams stay static."""
     old = {laser.radian: laser for laser in previous}
     prior_counts = Counter(laser.radian for laser in previous)
     counts = Counter(laser.radian for laser in snapshot.enemy_lasers)
     paths = []
-    reach = NORMAL_SPEED * horizon + margin
+    reach = snapshot.movement.normal_speed * horizon + margin
     for laser in snapshot.enemy_lasers:
         ux, uy = math.cos(laser.radian), math.sin(laser.radian)
         x, y = laser.x, laser.y
@@ -338,6 +348,7 @@ def survival(
     margin: float = COLLISION_MARGIN,
     beams: Sequence[Beam] = (),
     elapsed: int = 0,
+    movement: Movement = DEFAULT_MOVEMENT,
 ) -> tuple[int, float, float]:
     """Holds one key for `horizon` frames and reports how it goes.
 
@@ -358,9 +369,11 @@ def survival(
     alive for the whole walk; both are approximations, and both err towards
     calling a spot dangerous.
     """
+    left, right = -movement.x_limit, movement.x_limit
+    top, bottom = movement.top, movement.bottom
     for frame in range(1, horizon + 1):
-        x = min(max(x + step_x, -PLAYER_X_LIMIT), PLAYER_X_LIMIT)
-        y = min(max(y + step_y, PLAYER_TOP), PLAYER_BOTTOM)
+        x = min(max(x + step_x, left), right)
+        y = min(max(y + step_y, top), bottom)
         for hazard_x, hazard_y, half_width, half_height, dx, dy in boxes:
             if (
                 abs(x - (hazard_x + dx * frame)) <= half_width + margin
@@ -443,27 +456,27 @@ def attack_value(x: float, y: float, boxes: Sequence[Box]) -> float:
 
 
 def resource_value(
-    x: float, y: float, resources: Sequence[Resource], *, urgency: float = 0.0
+    x: float, y: float, resources: Sequence[Pickup], *, urgency: float = 0.0
 ) -> float:
     """Add a local pickup incentive to the reference's broad resource pull.
 
     Squared distance barely rewards the last few pixels of an approach. A
     linear bonus keeps those steps competitive with aiming. Track the nearest
-    power drop independently so a closer point item cannot mask it.
+    bomb reserve pickup independently so a closer point item cannot mask it.
     """
     if not resources:
         return 0.0
     nearest = RESOURCE_RANGE_SQR
-    nearest_power = math.inf
+    nearest_reserve = math.inf
     for resource in resources:
         distance = (resource.x - x) ** 2 + (resource.y - y) ** 2
         if distance < nearest:
             nearest = distance
-        if urgency > 0.0 and distance < nearest_power and resource.is_power:
-            nearest_power = distance
+        if urgency > 0.0 and distance < nearest_reserve and resource.replenishes_bomb_reserve:
+            nearest_reserve = distance
     value = (RESOURCE_RANGE_SQR - nearest) / RESOURCE_RANGE_SQR
-    if nearest_power < 144.0 ** 2:
-        value += 0.5 * urgency * (1.0 - math.sqrt(nearest_power) / 144.0)
+    if nearest_reserve < 144.0 ** 2:
+        value += 0.5 * urgency * (1.0 - math.sqrt(nearest_reserve) / 144.0)
     return value
 
 
@@ -500,7 +513,7 @@ def threat_value(x: float, y: float, enemies: Sequence[Rect]) -> float:
     )
 
 
-def moves(*, focus: bool = True) -> tuple[tuple[Action, float, float], ...]:
+def moves(*, focus: bool = True, movement: Movement = DEFAULT_MOVEMENT) -> tuple[tuple[Action, float, float], ...]:
     """Every key combination worth trying, as (keys, x per frame, y per frame).
 
     Standing still is one candidate rather than two: holding focus while going
@@ -509,7 +522,8 @@ def moves(*, focus: bool = True) -> tuple[tuple[Action, float, float], ...]:
     With `focus` off, only the full speed is offered, so the policy never holds
     the focus key at all - the coarse and quick way to play.
     """
-    speeds = ((FOCUS_SPEED, Action.FOCUS), (NORMAL_SPEED, Action.NONE)) if focus else ((NORMAL_SPEED, Action.NONE),)
+    normal = (movement.normal_speed, Action.NONE)
+    speeds = ((movement.focus_speed, Action.FOCUS), normal) if focus else (normal,)
     found: list[tuple[Action, float, float]] = []
     for unit_x, unit_y, keys in DIRECTIONS:
         if unit_x == 0.0 and unit_y == 0.0:

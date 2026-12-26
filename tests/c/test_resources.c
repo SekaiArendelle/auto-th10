@@ -26,6 +26,27 @@ bool th10_read_memory(th10_session *session, uintptr_t address, void *output, si
     return true;
 }
 
+static bool check_array_growth(void) {
+    th10_resource_array drops = {0};
+    size_t capacity = 42;
+    bool ok = true;
+
+    for (size_t i = 0; i < 33; ++i) {
+        if (!append_resource(&drops, (th10_resource){.x = (float)i})) {
+            ok = false;
+            break;
+        }
+    }
+    ok = ok && drops.size == 33 && drops.capacity >= drops.size && drops.data[0].x == 0.0f &&
+         drops.data[16].x == 16.0f && drops.data[32].x == 32.0f;
+    free(drops.data);
+
+    /* Reject overflow before allocating and leave the output untouched. */
+    return ok && snapshot_next_capacity(SIZE_MAX) == SIZE_MAX &&
+           snapshot_grow_array(NULL, SIZE_MAX, 1, &capacity) == NULL &&
+           snapshot_grow_array(NULL, 16, SIZE_MAX, &capacity) == NULL && capacity == 42;
+}
+
 int main(void) {
     unsigned char *manager = calloc(1, MANAGER_BYTES);
     th10_session session = {.process = manager};
@@ -38,6 +59,11 @@ int main(void) {
     bool ok;
 
     if (manager == NULL) {
+        return 1;
+    }
+    if (!check_array_growth()) {
+        fputs("Snapshot array growth or overflow handling failed\n", stderr);
+        free(manager);
         return 1;
     }
     memcpy(manager + 0x3F0, inactive, sizeof(inactive));

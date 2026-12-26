@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from auto_th10 import Action, Th10Env
+from auto_th10 import Action, Th10Env, Transition
 from fakes import FakeSession, make_environment, make_snapshot
 from training.loop import run_episode, run_episodes
 from training.policy import EvasivePolicy, FixedPolicy
@@ -12,6 +12,15 @@ def build_env(*snapshots) -> Th10Env:
 
 
 class RunEpisodeTests(unittest.TestCase):
+    def test_reward_can_require_the_concrete_backend_transition(self) -> None:
+        def power_delta(transition: Transition) -> float:
+            self.assertIsInstance(transition, Transition)
+            return float(transition.next_observation.snapshot.power - transition.observation.snapshot.power)
+
+        env = build_env(make_snapshot(power=21), make_snapshot(power=1))
+        result = run_episode(env, FixedPolicy(), max_steps=1, reward_fn=power_delta)
+        self.assertEqual(result.total_reward, -20.0)
+
     def test_runs_until_the_run_is_over(self) -> None:
         env = build_env(
             make_snapshot(score=0),

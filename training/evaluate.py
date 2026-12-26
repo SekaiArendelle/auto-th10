@@ -9,8 +9,7 @@ import argparse
 import json
 import statistics
 
-from auto_th10 import Settings, Th10Env
-
+from . import games
 from .loop import EpisodeResult, run_episodes
 from .policy import POLICIES
 
@@ -20,6 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m training.evaluate",
         description="Run scripted episodes against a game that is already in a stage.",
     )
+    games.add_game_argument(parser)
     parser.add_argument("--policy", choices=sorted(POLICIES), default="evasive")
     parser.add_argument(
         "--episodes",
@@ -39,11 +39,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    settings = Settings.for_episodes(args.episodes)
     policy = POLICIES[args.policy]()
     results: list[EpisodeResult] = []
 
-    with Th10Env(settings=settings) as env:
+    with games.make_environment(args.game, args.episodes) as env:
         run_episodes(
             env,
             policy,

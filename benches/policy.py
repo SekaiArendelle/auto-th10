@@ -4,7 +4,7 @@ import math
 import statistics
 import time
 
-from auto_th10 import EnemyBullet, Observation, Point, Rect, Snapshot
+from auto_th import DEFAULT_MOVEMENT, EnemyBullet, Inventory, Observation, Point, Rect
 from training import dodging
 from training.policy import EvasivePolicy
 
@@ -20,17 +20,17 @@ def scene(*, translating: bool) -> Observation:
                 # Distinct group velocities keep adjacent rings separable.
                 dx, dy = ((column - 2) * 0.4, 1 + row * 0.25) if translating else (2 * x, 2 * y)
                 bullets.append(EnemyBullet(cx + 48 * x, cy + 48 * y, 4, 4, dx, dy))
-    return Observation(Snapshot(
-        player=Point(0, 396), score=0, power=60, lives=2, game_over=False,
+    return Observation(
+        player=Point(0, 396), score=0, inventory=Inventory(2, 3.0, 5.0, 3),
         enemies=(Rect(0, 224, 32, 32),), enemy_bullets=tuple(bullets),
-        enemy_lasers=(), resources=(),
-    ))
+        enemy_lasers=(), pickups=(), movement=DEFAULT_MOVEMENT,
+    )
 
 
 def benchmark(name: str, *, translating: bool) -> None:
     policy = EvasivePolicy()
     observation = scene(translating=translating)
-    target = dodging.ring_target(observation.snapshot, policy.horizon)
+    target = dodging.ring_target(observation, policy.horizon)
     if (target is not None) != translating:
         raise RuntimeError(f"{name}: unexpected ring detection; check the benchmark fixture")
 
@@ -43,7 +43,7 @@ def benchmark(name: str, *, translating: bool) -> None:
         policy.recommend(observation)
         samples.append((time.perf_counter_ns() - start) / 1_000_000)
     p95 = statistics.quantiles(samples, n=20, method="inclusive")[-1]
-    print(f"{name} ({len(observation.snapshot.enemy_bullets)} bullets): "
+    print(f"{name} ({len(observation.enemy_bullets)} bullets): "
           f"median {statistics.median(samples):.3f} ms, p95 {p95:.3f} ms")
 
 
