@@ -22,6 +22,8 @@ clang-format = "==20.1.8"
 python = ".pixi/envs/default/python.exe"
 configure = "cmake --preset dev --fresh"
 build = { cmd = "cmake --build --preset dev", depends-on = ["configure"] }
+configure-analysis = 'cmake --preset dev -B build/analysis --fresh "-DCMAKE_C_FLAGS_DEBUG=-g -fanalyzer -Werror"'
+analyze = { cmd = "cmake --build build/analysis", depends-on = ["configure-analysis"] }
 test-c = { cmd = "ctest --preset dev", depends-on = ["build"] }
 # Run `pixi run build` first; trailing arguments are appended, e.g. `pixi run ctl snapshot`.
 ctl = "build/dev/th10ctl.exe"
