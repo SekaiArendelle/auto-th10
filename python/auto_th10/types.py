@@ -2,11 +2,13 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, Mapping, Sequence
 
+from auto_th import (
+    DEFAULT_MOVEMENT, EnemyBullet, EnemyLaser, Inventory, Movement, Observation, Pickup,
+    PickupEffect, Point, Rect,
+)
 
-@dataclass(frozen=True, slots=True)
-class Point:
-    x: float
-    y: float
+_POWER_UNIT = 20
+BOMB_POWER_COST = _POWER_UNIT
 
 
 class ResourceKind(IntEnum):
@@ -45,24 +47,19 @@ class Resource(Point):
     def is_power(self) -> bool:
         return self.raw_kind in _POWER_KINDS
 
-
-@dataclass(frozen=True, slots=True)
-class Rect:
-    x: float
-    y: float
-    width: float
-    height: float
+    def to_pickup(self) -> Pickup:
+        return Pickup(self.x, self.y, _EFFECTS.get(self.raw_kind, PickupEffect.NONE))
 
 
-@dataclass(frozen=True, slots=True)
-class EnemyBullet(Rect):
-    dx: float
-    dy: float
-
-
-@dataclass(frozen=True, slots=True)
-class EnemyLaser(Rect):
-    radian: float
+_EFFECTS = {
+    **dict.fromkeys(_POWER_KINDS, PickupEffect.POWER | PickupEffect.BOMB_RESERVE),
+    ResourceKind.EXTRA_LIFE: PickupEffect.LIFE,
+    ResourceKind.POINT: PickupEffect.SCORE,
+    ResourceKind.LARGE_POINT: PickupEffect.SCORE,
+    ResourceKind.FAITH: PickupEffect.SPECIAL,
+    ResourceKind.SMALL_FAITH: PickupEffect.SPECIAL,
+    ResourceKind.CANCEL: PickupEffect.SPECIAL | PickupEffect.SCORE,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +88,26 @@ class Snapshot:
     enemy_bullets: tuple[EnemyBullet, ...]
     enemy_lasers: tuple[EnemyLaser, ...]
     resources: tuple[Resource, ...]
+
+    @property
+    def movement(self) -> Movement:
+        return DEFAULT_MOVEMENT
+
+    def to_observation(self) -> Observation:
+        """Project the raw frame without copying the hazard arrays."""
+        return Observation(
+            player=self.player,
+            inventory=Inventory(
+                lives=self.lives, power=self.power / _POWER_UNIT, max_power=5.0,
+                bomb_reserves=self.power // BOMB_POWER_COST,
+            ),
+            score=self.score,
+            enemies=self.enemies,
+            enemy_bullets=self.enemy_bullets,
+            enemy_lasers=self.enemy_lasers,
+            pickups=tuple(item.to_pickup() for item in self.resources),
+            movement=self.movement,
+        )
 
     @classmethod
     def from_native(cls, value: Mapping[str, Any]) -> Snapshot:

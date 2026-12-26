@@ -164,6 +164,15 @@ measured now (`docs/game-ui.md`): the grid is 13 cells per row, `終` is its las
 cell, and the cursor is readable, which is all a sequence needs to walk it. What is
 still not modelled is the name itself - nothing types into the grid.
 
+## Policy observations
+
+The episode loop keeps the original TH10 frame for recordings and RL. Before a
+scripted decision, `Snapshot.to_observation()` projects it to `auto_th.Observation`.
+The policy sees logical coordinates, movement limits and speeds per game frame,
+pickup effects and bomb reserves, not an executable name, raw item IDs or the
+cost of a bomb. Hazard tuples are shared. Unknown readiness permits an affordable
+bomb request subject to the policy cooldown; an explicit refusal blocks it.
+
 ## The evasive policy
 
 `EvasivePolicy` is the scripted player. Every frame it enumerates the key

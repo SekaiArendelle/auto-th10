@@ -2,10 +2,15 @@ import math
 import unittest
 from dataclasses import replace
 
-from auto_th10 import Action, Point, Resource, ResourceKind
-from fakes import make_bullet, make_enemy, make_laser, make_snapshot, observe
+from auto_th import Observation
+from auto_th10 import Action, Point, Resource, ResourceKind, Snapshot
+from fakes import make_bullet, make_enemy, make_laser, make_snapshot
 from training import dodging
 from training.policy import POLICIES, EvasivePolicy, FixedPolicy, RandomPolicy
+
+
+def observe(snapshot: Snapshot) -> Observation:
+    return snapshot.to_observation()
 
 
 class FixedPolicyTests(unittest.TestCase):
@@ -343,8 +348,8 @@ class EvasivePolicyTests(unittest.TestCase):
                 self.assertIn(Action.SHOOT, action)
 
     def test_nearer_point_item_neither_gets_nor_masks_power_bonus(self) -> None:
-        point = Resource(0.0, 400.0, ResourceKind.POINT)
-        power = Resource(72.0, 400.0, ResourceKind.SMALL_POWER_ALT)
+        point = Resource(0.0, 400.0, ResourceKind.POINT).to_pickup()
+        power = Resource(72.0, 400.0, ResourceKind.SMALL_POWER_ALT).to_pickup()
         baseline = dodging.resource_value(*PLAYER, (point,))
         self.assertEqual(dodging.resource_value(*PLAYER, (point,), urgency=1.0), baseline)
         for drops in ((point, power), (power, point)):
@@ -354,7 +359,7 @@ class EvasivePolicyTests(unittest.TestCase):
         def value(power: int, distance: float) -> float:
             item = Resource(distance, 400.0, ResourceKind.LARGE_POWER)
             snapshot = make_snapshot(power=power, resources=(item,))
-            return self.policy._value(*PLAYER, snapshot, ())
+            return self.policy._value(*PLAYER, observe(snapshot), ())
 
         baseline = value(40, 72.0)
         bonus = value(20, 72.0) - baseline

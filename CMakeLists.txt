@@ -50,6 +50,7 @@ if(AUTO_TH10_BUILD_PYTHON)
         target_compile_options(_native PRIVATE /U_DEBUG)
     endif()
     install(TARGETS _native LIBRARY DESTINATION auto_th10 RUNTIME DESTINATION auto_th10)
+    install(FILES python/auto_th/__init__.py DESTINATION auto_th)
     install(FILES
         python/auto_th10/__init__.py
         python/auto_th10/env.py

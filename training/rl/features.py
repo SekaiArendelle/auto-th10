@@ -13,9 +13,9 @@ from dataclasses import dataclass, replace
 from typing import NamedTuple, TypeVar
 
 from auto_th10 import EnemyBullet, EnemyLaser, Observation, Point, Rect, Snapshot
+from auto_th10.types import BOMB_POWER_COST
 
 from ..dodging import BOMB_COOLDOWN_FRAMES, laser_box
-from ..policy import BOMB_POWER_COST
 from .actions import MOVEMENT_ACTIONS
 
 FEATURE_SCHEMA_VERSION = 4

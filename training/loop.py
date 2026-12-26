@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from auto_th import Observation as PolicyObservation
 from auto_th10 import Action, Observation, Th10Env, Transition
 
 from .policy import Policy
@@ -59,7 +60,7 @@ def score_delta(transition: Transition) -> float:
 class _TimedPolicy(Protocol):
     """Delay committing movement history until the stage clock is known."""
 
-    def recommend(self, observation: Observation) -> Action: ...
+    def recommend(self, observation: PolicyObservation) -> Action: ...
 
     def commit(self, action: Action, *, frames: int) -> None: ...
 
@@ -92,7 +93,7 @@ def run_episode(
     try:
         while max_steps is None or steps < max_steps:
             steps += 1
-            action = choose(observation)
+            action = choose(observation.snapshot.to_observation())
             transition = env.step(action)
             if timed is not None:
                 timed.commit(transition.action, frames=transition.frames)

@@ -6,8 +6,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from auto_th10 import Action, Snapshot
-
-from ..policy import BOMB_POWER_COST
+from auto_th10.types import BOMB_POWER_COST
 
 
 @dataclass(frozen=True, slots=True)

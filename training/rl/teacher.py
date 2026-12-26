@@ -10,7 +10,7 @@ from typing import Protocol
 
 from auto_th10 import Action, Observation
 
-from ..policy import BOMB_POWER_COST, EvasivePolicy
+from ..policy import EvasivePolicy
 from .actions import ActionSpec, ModelAction, decode_action, encode_action
 from .features import FeatureSpec, perceived_observation
 
@@ -73,14 +73,15 @@ class EvasiveTeacher:
         if self._waiting_for_feedback:
             raise RuntimeError("feedback() must complete the previous annotation")
         perceived = perceived_observation(observation, self.feature_spec)
-        recommended, alternatives = self.policy.recommend_with_alternatives(perceived)
+        view = perceived.snapshot.to_observation()
+        recommended, alternatives = self.policy.recommend_with_alternatives(view)
         action = encode_action(recommended)
         movements = {encode_action(candidate).movement for candidate in alternatives}
         safe_movements = tuple(
             movement in movements
             for movement in range(ActionSpec().movement_choices)
         )
-        self._bomb_available = perceived.snapshot.power >= BOMB_POWER_COST
+        self._bomb_available = view.inventory.can_request_bomb
         self._waiting_for_feedback = True
         return TeacherAnnotation(action=action, safe_movements=safe_movements)
 
