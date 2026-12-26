@@ -179,6 +179,12 @@ class EvasivePolicy:
             self._moves = dodging.moves(focus=self.focus, movement=self._movement)
         self._forget_an_old_cooldown(snapshot)
         decision = self._decisions + 1
+        self._pending = snapshot.enemy_lasers
+        if snapshot.inventory.deathbomb_frames > 0 and snapshot.inventory.can_request_bomb:
+            # A confirmed rescue window outranks both route search and the
+            # estimated cooldown from an earlier, possibly missed, request.
+            rescue = shoot_action(snapshot, decision) | Action.BOMB
+            return rescue, (rescue,)
         target = dodging.ring_target(snapshot, self.horizon)
         # Preserve the reference scan budget for incoming bullets when the
         # player can travel farther. An explicit radius remains a hard limit.
@@ -193,6 +199,7 @@ class EvasivePolicy:
             radius=radius if target is None else math.inf,
             limit=self.max_hazards if target is None else None,
             include_lasers=False,
+            horizon=self.horizon,
         )
         forecast = ()
         if target is not None:
@@ -207,7 +214,6 @@ class EvasivePolicy:
                 if abs(box[0] - snapshot.player.x) <= reach + box[2] + abs(box[4]) * self.horizon
                 and abs(box[1] - snapshot.player.y) <= reach + box[3] + abs(box[5]) * self.horizon
             )
-        self._pending = snapshot.enemy_lasers
         frames, action, alternatives = self._escape(snapshot, boxes, self.margin, target, forecast)
         # Without a bomb available, a route that grazes the safety buffer is
         # preferable to being pinned against a wall. Never suppress a bomb
@@ -218,10 +224,10 @@ class EvasivePolicy:
             frames <= self.horizon
             and not snapshot.inventory.can_request_bomb
             and self.margin > 2.0
-            and not snapshot.enemy_lasers
+            and not any(beam.active for beam in snapshot.enemy_lasers)
             and not any(
                 (enemy.x - snapshot.player.x) ** 2 + (enemy.y - snapshot.player.y) ** 2
-                <= radius ** 2
+                <= radius ** 2 and dodging.can_collide(enemy)
                 for enemy in snapshot.enemies
             )
         ):
@@ -232,6 +238,7 @@ class EvasivePolicy:
         common = shoot_action(snapshot, decision)
         if (
             frames <= self.bomb_frames
+            and (snapshot.inventory.invulnerable_frames or 0) <= self.bomb_frames
             and self._cooldown == 0
             and snapshot.inventory.can_request_bomb
         ):
@@ -291,8 +298,8 @@ class EvasivePolicy:
             if survivors:
                 break
             later = tuple(
-                (hx + brake * dx, hy + brake * dy, w, h, dx, dy)
-                for hx, hy, w, h, dx, dy in boxes
+                (hx + brake * dx, hy + brake * dy, w, h, dx, dy, circular)
+                for hx, hy, w, h, dx, dy, circular in boxes
             )
             remaining = self.horizon - brake
             for (first_hit, _, focused, key), (_, vx, vy) in zip(ranked, self._moves):

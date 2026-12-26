@@ -5,7 +5,7 @@ from enum import IntFlag, auto
 from typing import Protocol
 
 __all__ = [
-    "Action", "DEFAULT_MOVEMENT", "EnemyBullet", "EnemyLaser", "Inventory", "Movement",
+    "Action", "ContactEnemy", "DEFAULT_MOVEMENT", "EnemyBullet", "EnemyLaser", "Inventory", "Movement",
     "Observation", "Pickup", "PickupEffect", "Point", "Rect",
     "Frame", "GameEnv", "Transition",
 ]
@@ -38,14 +38,25 @@ class Rect:
 
 
 @dataclass(frozen=True, slots=True)
+class ContactEnemy(Rect):
+    """Aim rectangle with a separate body. None disables contact, not targeting."""
+
+    contact_radius: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class EnemyBullet(Rect):
+    """Full extents; for a circle both dimensions are the diameter."""
+
     dx: float
     dy: float
+    circular: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class EnemyLaser(Rect):
     radian: float
+    active: bool = True  # False for visible warnings without a live collision test.
 
 
 class PickupEffect(IntFlag):
@@ -76,6 +87,9 @@ class Inventory:
     bomb_reserves: int
     # None means that only affordability is observed, not the game's input gate.
     bomb_ready: bool | None = None
+    # Remaining input opportunities after a hit, independent of affordability.
+    deathbomb_frames: int = 0
+    invulnerable_frames: int | None = None
 
     @property
     def can_request_bomb(self) -> bool:
