@@ -8,7 +8,8 @@ An experimental project for reading and controlling *Touhou Shin Giant Youma* (æ
 
 ```text
 include/auto_th10/  Public C API
-src/                Win32 process, memory, and input implementation
+src/th10/           Win32 process, memory, and input implementation
+src/common/         Private C helpers
 python/auto_th10/   Python extension and higher-level interface
 training/           Data collection, training, and evaluation entry points
 tests/              C and Python tests

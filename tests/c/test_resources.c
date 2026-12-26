@@ -1,6 +1,6 @@
 /* Exercise the private reader against a byte image, without opening the game.
  * Keep the fixture independent of the reader's offsets and slot count. */
-#include "../../src/snapshot.c"
+#include "../../src/th10/snapshot.c"
 
 #include <stdio.h>
 #include <string.h>

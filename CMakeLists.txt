@@ -16,13 +16,13 @@ if(CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
 endif()
 
 add_library(th10_core STATIC
-    src/capture.c
-    src/input.c
-    src/input_bridge.c
-    src/memory.c
-    src/session.c
-    src/snapshot.c
-    src/state.c
+    src/th10/capture.c
+    src/th10/input.c
+    src/th10/input_bridge.c
+    src/th10/memory.c
+    src/th10/session.c
+    src/th10/snapshot.c
+    src/th10/state.c
 )
 target_compile_features(th10_core PUBLIC c_std_17)
 target_include_directories(th10_core

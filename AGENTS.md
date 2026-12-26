@@ -13,7 +13,8 @@ CPython extension over it, and an agent/training layer in Python.
 | Path | Purpose |
 |------|---------|
 | `include/auto_th10/auto_th10.h` | The public C API — the only header a consumer includes |
-| `src/` | Win32 implementation; `internal.h` holds the session struct and the verified game addresses |
+| `src/th10/` | Win32 implementation; `internal.h` holds the session struct and the verified game addresses |
+| `src/common/` | Private C helpers |
 | `python/auto_th10/_native.c` | CPython extension module (`_native`) — the only file that touches the CPython API |
 | `python/auto_th10/` | Python layer: `session.py`, `types.py`, `env.py` (observations and the episode lifecycle), `restart.py` (the key sequences out of a menu), re-exported by `__init__.py` |
 | `tools/th10ctl.c` | `th10ctl`, the command line driver over the same C API — see [README.md](./README.md#manual-testing) |
@@ -41,7 +42,7 @@ scikit-build-core and clang-format. Do not install a separate compiler, CMake or
 - **Stop and report misguided requests.** For false premises, wrong directions, or incorrect changes, give concrete
   evidence (paths, code, tests) and propose a correction. Do not silently comply or reinterpret the request. If only
   the approach is unclear, proceed or ask a focused question.
-- **Never invent memory addresses or offsets.** Every address in `src/internal.h` and every offset in `src/snapshot.c`
+- **Never invent memory addresses or offsets.** Every address in `src/th10/internal.h` and every offset in `src/th10/snapshot.c`
   was verified against a running `th10.exe` 1.00a. New ones have to be verified the same way and their comment has to
   say how, or how they were found (see [C conventions](#c-conventions)).
 - **Verify code changes.** Run the affected build and tests; inspection alone is not verification.
@@ -117,13 +118,13 @@ C17 throughout. Keep all targets warning-free.
   values. Keep defensive fallbacks at API boundaries. Debug builds abort; reaching the release builtin is
   undefined behavior.
 - **Win32 detail stays in the result or is dropped.** When a Win32 call fails, capture `GetLastError()` immediately
-  into the result *before* any other call can clobber it (see `th10_open` in `src/session.c`).
+  into the result *before* any other call can clobber it (see `th10_open` in `src/th10/session.c`).
 - **`bool` return plus an optional out-parameter is the internal read idiom.** `th10_read_memory` reports success and
   takes an optional `th10_read_failure *`; callers that only branch pass `NULL`. Reuse it instead of calling
   `ReadProcessMemory` directly.
-- **Addresses and offsets live in one place.** Game addresses are `static const uintptr_t` in `src/internal.h`;
+- **Addresses and offsets live in one place.** Game addresses are `static const uintptr_t` in `src/th10/internal.h`;
   structure offsets that are relative to a pointer the snapshot already resolved stay in the file that reads them
-  (`src/snapshot.c`). Every one of them keeps a comment saying what it holds and how it was verified — including the
+  (`src/th10/snapshot.c`). Every one of them keeps a comment saying what it holds and how it was verified — including the
   traps (see `TH10_SCENE_ADDRESS` and the note on `0x00474C40`).
 - Use `/* ... */` comments with leading ` * ` continuation lines. Keep rationale near the code that depends on it.
 - **The public header is documented in Doxygen style.** `include/auto_th10/auto_th10.h` is the only header a consumer
@@ -137,7 +138,7 @@ C17 throughout. Keep all targets warning-free.
 - **Do not grow the public API for a single caller.** A helper that only one module needs stays `static` there; the
   public header carries what both `th10ctl` and the Python binding use.
 - **Of project headers, `python/auto_th10/_native.c` includes only `auto_th10/auto_th10.h`.** The binding consumes the
-  public API and must not include `src/internal.h`.
+  public API and must not include `src/th10/internal.h`.
 - **Release memory on every path.** The snapshot arrays are owned by the caller of `th10_snapshot_init` /
   `th10_snapshot_clear` / `th10_snapshot_destroy`; the extension keeps one snapshot object alive per session. New
   allocations in `_native.c` need matching cleanup in `tp_dealloc` and in every error branch.

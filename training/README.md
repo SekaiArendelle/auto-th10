@@ -46,7 +46,7 @@ again in the sources:
 
 - The game addresses, the offsets inside the structures they point at, and the
   traps that come with them (a neighbour word that looks like the screen family,
-  a high score that follows the current one) are documented in `src/internal.h`
+  a high score that follows the current one) are documented in `src/th10/internal.h`
   and in the public header.
 - A plain game over and the ranking's name entry look alike on screen, so the
   episode lifecycle asks the game which screen it is driving instead of guessing:
