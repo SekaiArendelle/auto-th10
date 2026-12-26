@@ -1,6 +1,8 @@
 import math
 import unittest
+from dataclasses import replace
 
+from auto_th import ContactEnemy
 from auto_th10 import Action, Point
 from fakes import make_bullet, make_enemy, make_laser, make_snapshot
 from training import dodging
@@ -13,6 +15,36 @@ class BoxesFromTests(unittest.TestCase):
         (box,) = dodging.boxes_from(snapshot)
 
         self.assertEqual(box, dodging.box(20.0, 400.0, 4.0, 4.0, dx=-3.0, dy=0.0))
+
+    def test_disc_rejects_corner_and_tracks_motion(self) -> None:
+        bullet = replace(make_bullet(18, 400, size=28, dx=-4, dy=0), circular=True)
+        snapshot = make_snapshot(player=(0, 400), enemy_bullets=(bullet,))
+        hazards = dodging.boxes_from(snapshot)
+        for y, expected in ((400, 1), (402, 1), (403, 2), (414, 4)):
+            with self.subTest(y=y):
+                hit, _, _ = dodging.survival(0, y, 0, 0, hazards, horizon=3, margin=2)
+                self.assertEqual(hit, expected)
+
+    def test_crowding_prioritizes_incoming_shots_and_body_radius(self) -> None:
+        bullets = (make_bullet(10, 400, dx=1, dy=0),) * 24 + (make_bullet(30, 400, dx=-5, dy=0),)
+        enemies = (ContactEnemy(50, 400, 24, 24, 49), ContactEnemy(0, 400, 40, 40, None))
+        snapshot = make_snapshot(player=(0, 400), enemies=enemies, enemy_bullets=bullets)
+        shot, body = dodging.boxes_from(snapshot, limit=2)
+        self.assertEqual(shot[0], 30)
+        self.assertEqual(body, dodging.box(50, 400, 49, 49, circular=True))
+        self.assertEqual(dodging.threat_value(0, 400, enemies[1:]), 0)
+
+    def test_long_rectangle_does_not_displace_incoming_bullet(self) -> None:
+        wall = replace(make_bullet(0, 360, dy=0), width=100, height=4)
+        incoming = make_bullet(50, 400, dx=-5, dy=0)
+        snapshot = make_snapshot(player=(0, 400), enemy_bullets=(wall, incoming))
+        self.assertEqual(dodging.boxes_from(snapshot, limit=1)[0][0], 50)
+
+    def test_warning_beam_is_visible_but_not_lethal(self) -> None:
+        warning = replace(make_laser(0, 400), active=False)
+        snapshot = make_snapshot(player=(0, 400), enemy_lasers=(warning,))
+        self.assertEqual(dodging.boxes_from(snapshot), ())
+        self.assertEqual(dodging.laser_paths(snapshot, (), 0, 12, 4.5), ())
 
     def test_the_lead_scales_the_velocity(self) -> None:
         snapshot = make_snapshot(player=(0.0, 400.0), enemy_bullets=(make_bullet(20.0, 400.0, dx=-4.0, dy=0.0),))
@@ -82,6 +114,13 @@ class LaserPathTests(unittest.TestCase):
                 30.0, 400.0, 0.0, 0.0, (), horizon=8, beams=beams, elapsed=elapsed,
             )
             self.assertEqual(hit + elapsed, 3)
+
+    def test_warning_does_not_break_tracking_of_active_parallel_beam(self) -> None:
+        warning = replace(make_laser(0, 400), active=False)
+        snapshot = make_snapshot(player=(30, 400), enemy_lasers=(make_laser(0, 400), warning))
+        history = (make_laser(-6, 400), warning)
+        (beam,) = dodging.laser_paths(snapshot, history, 1, 12, 4.5)
+        self.assertEqual(beam[-1], 6)
 
     def test_parallel_beams_do_not_hide_a_unique_moving_beam(self) -> None:
         pair = (make_laser(0.0, 400.0, radian=1.0),) * 2

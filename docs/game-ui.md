@@ -1,7 +1,7 @@
 # The game's own screens, and how to walk them
 
 Everything below was measured against `th10.exe` 1.00a the same way the addresses
-in `src/internal.h` were: by pressing keys against a running game and taking a
+in `src/th10/internal.h` were: by pressing keys against a running game and taking a
 screenshot after each press. The screenshots themselves are not committed; what
 they showed is.
 

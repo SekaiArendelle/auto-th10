@@ -1,5 +1,5 @@
 #include "internal.h"
-#include "common/snapshot_array.h"
+#include "../common/snapshot_array.h"
 
 #include <stdlib.h>
 #include <string.h>

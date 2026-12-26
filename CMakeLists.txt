@@ -16,13 +16,13 @@ if(CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
 endif()
 
 add_library(th10_core STATIC
-    src/capture.c
-    src/input.c
-    src/input_bridge.c
-    src/memory.c
-    src/session.c
-    src/snapshot.c
-    src/state.c
+    src/th10/capture.c
+    src/th10/input.c
+    src/th10/input_bridge.c
+    src/th10/memory.c
+    src/th10/session.c
+    src/th10/snapshot.c
+    src/th10/state.c
 )
 target_compile_features(th10_core PUBLIC c_std_17)
 target_include_directories(th10_core
@@ -37,20 +37,54 @@ else()
     target_compile_options(th10_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+add_library(th11_core STATIC
+    src/th11/session.c
+    src/th11/input.c
+    src/th11/snapshot.c
+)
+target_compile_features(th11_core PUBLIC c_std_17)
+target_include_directories(th11_core PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
+target_link_libraries(th11_core PRIVATE kernel32 user32 advapi32)
+set_target_properties(th11_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(th11_core PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(th11_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 if(AUTO_TH10_BUILD_PYTHON)
     find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Module)
     Python3_add_library(_native MODULE WITH_SOABI python/auto_th10/_native.c)
     target_compile_features(_native PRIVATE c_std_17)
     target_link_libraries(_native PRIVATE th10_core)
     target_include_directories(_native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    Python3_add_library(th11_native MODULE WITH_SOABI python/auto_th11/_native.c)
+    target_link_libraries(th11_native PRIVATE th11_core)
+    set_target_properties(th11_native PROPERTIES
+        OUTPUT_NAME _native
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto_th11"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto_th11"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto_th11"
+    )
     if(MSVC)
         # Official Windows Python builds use the release CRT, including when the
         # extension itself is compiled with debug information.
-        set_property(TARGET _native PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+        set_property(TARGET _native th11_native PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
         target_compile_options(_native PRIVATE /U_DEBUG)
+        target_compile_options(th11_native PRIVATE /U_DEBUG)
     endif()
     install(TARGETS _native LIBRARY DESTINATION auto_th10 RUNTIME DESTINATION auto_th10)
+    install(TARGETS th11_native LIBRARY DESTINATION auto_th11 RUNTIME DESTINATION auto_th11)
     install(FILES python/auto_th/__init__.py DESTINATION auto_th)
+    install(FILES
+        python/auto_th11/__init__.py
+        python/auto_th11/__main__.py
+        python/auto_th11/env.py
+        python/auto_th11/projection.py
+        python/auto_th11/session.py
+        python/auto_th11/types.py
+        DESTINATION auto_th11
+    )
     install(FILES
         python/auto_th10/__init__.py
         python/auto_th10/env.py
@@ -80,6 +114,21 @@ if(AUTO_TH10_BUILD_TESTS)
     target_compile_features(test_resources PRIVATE c_std_17)
     target_include_directories(test_resources PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     add_test(NAME resources COMMAND test_resources)
+    add_executable(test_th11_keyboard tests/c/test_th11_keyboard.c)
+    target_compile_features(test_th11_keyboard PRIVATE c_std_17)
+    add_test(NAME th11_keyboard COMMAND test_th11_keyboard)
+    add_executable(test_th11_snapshot tests/c/test_th11_snapshot.c)
+    target_compile_features(test_th11_snapshot PRIVATE c_std_17)
+    target_include_directories(test_th11_snapshot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    add_test(NAME th11_snapshot COMMAND test_th11_snapshot)
+    add_executable(test_th11_api tests/c/test_th11_api.c)
+    target_link_libraries(test_th11_api PRIVATE th11_core)
+    add_test(NAME th11_api COMMAND test_th11_api)
+    add_executable(test_th11_input tests/c/test_th11_input.c)
+    target_compile_features(test_th11_input PRIVATE c_std_17)
+    target_include_directories(test_th11_input PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(test_th11_input PRIVATE user32 advapi32)
+    add_test(NAME th11_input COMMAND test_th11_input)
     if(AUTO_TH10_BUILD_TOOLS)
         add_executable(test_cli_session tests/c/test_cli_session.c)
         target_link_libraries(test_cli_session PRIVATE th10_core)
@@ -121,5 +170,13 @@ if(AUTO_TH10_BUILD_TESTS)
             target_compile_options(test_native_mapping PRIVATE -Wall -Wextra)
         endif()
         add_test(NAME native_mapping COMMAND test_native_mapping)
+
+        add_executable(test_th11_mapping tests/c/test_th11_mapping.c)
+        target_link_libraries(test_th11_mapping PRIVATE th11_core Python3::Module)
+        if(MSVC)
+            set_property(TARGET test_th11_mapping PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+            target_compile_options(test_th11_mapping PRIVATE /U_DEBUG)
+        endif()
+        add_test(NAME th11_mapping COMMAND test_th11_mapping)
     endif()
 endif()

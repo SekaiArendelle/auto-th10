@@ -39,14 +39,17 @@ frames, the applied action, elapsed game frames and the terminal flag. The runne
 uses the frame's score for its default reward; recording hooks can still access
 backend-specific fields. For TH10 the frame carries the complete memory snapshot;
 the PPO feature encoder turns its variable-length entity lists into the fixed tuple
-consumed by a model.
+consumed by a model. TH11 frames expose native records as `frame.raw` (including
+item IDs, enemy flags, contact timers and timed laser phases). The adapter in
+`python/auto_th11/projection.py` converts those records to the policy view without
+changing the raw units. Recording and learned policies still require TH10.
 
 Two facts about the layer underneath are worth knowing here rather than reading
 again in the sources:
 
 - The game addresses, the offsets inside the structures they point at, and the
   traps that come with them (a neighbour word that looks like the screen family,
-  a high score that follows the current one) are documented in `src/internal.h`
+  a high score that follows the current one) are documented in `src/th10/internal.h`
   and in the public header.
 - A plain game over and the ranking's name entry look alike on screen, so the
   episode lifecycle asks the game which screen it is driving instead of guessing:
@@ -260,8 +263,41 @@ pixi run python -m training.train
 pixi run python -m training.evaluate_model --checkpoint runs/policy/latest.pt
 ```
 
-For scripted play and collection, `--game` defaults to `th10`, currently the only
-verified backend. Other names are rejected before opening a session.
+Scripted play defaults to TH10. Collection, training and model evaluation remain
+TH10-only. For experimental TH11 scripted play use the original windowed 1.00a
+`th11.exe` (not a localized executable), with keyboard polling, not DirectInput.
+Enter a stage manually, pause with **Return to Game** selected and leave the
+window unminimized. Run one command at a time:
+
+```powershell
+pixi run ctl11 snapshot
+pixi run ctl11 hold 10 left focus shoot
+pixi run play --game th11 --policy evasive --max-steps 30
+```
+
+The snapshot command is read-only. Both control commands share a thread-local
+keyboard queue with TH11, without switching focus, sending desktop keystrokes
+or writing game memory. TH11 can be foreground for viewing. Unlike the TH10
+bridge this does not isolate physical input: avoid pressing gameplay keys or
+using a controller while watching. Switching away may still pause the game;
+the backend requests polling again but never auto-resumes an unexpected menu.
+On a stage clear the backend releases input and waits past frame 30 of the
+new stage, since deferred setup can reset the clock a second time. Only the
+final stage clock contributes to the transition's frame count.
+A limited run requests pause on exit; if control is lost, check the game before
+retrying. There is no foreground fallback. One episode only; no menu restart.
+The smoke test covers Easy stage 1, not all enemy/item states or endings.
+TH11 projects the moving and timed straight lasers observed in stage 3 at their
+current length. Timed widths above 32 are adjusted to preserve their larger
+collision half-width in the shared policy. Growing tips are included conservatively.
+Timed warnings remain visible but are not treated as active hazards; fading beams are dropped.
+This approximates the danger area rather than reproducing the exact collision box.
+Unverified laser types stop the run.
+TH11 reports circular bullets by diameter and keeps enemy shot targets separate
+from contact circles. Custom contact handlers still use the target rectangle as
+an approximation; their actual geometry is unknown.
+Bomb requests require a whole power level and an open input gate. A confirmed
+post-hit rescue window takes priority over the policy's estimated cooldown.
 
 Use a short smoke run before a longer training session, with an unused checkpoint directory:
 

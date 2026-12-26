@@ -100,6 +100,26 @@ class EvasivePolicyTests(unittest.TestCase):
 
         self.assertEqual([Action.SHOOT in action for action in actions], [True, False])
 
+    def test_confirmed_deathbomb_overrides_estimated_cooldown_only_when_available(self) -> None:
+        policy = EvasivePolicy()
+        view = observe(make_snapshot(power=300, player=(0, 400)))
+        policy.recommend(view)  # Establish the life count before starting cooldown.
+        policy.commit(Action.BOMB)
+        for frames, ready, reserves, expected in ((0, True, 1, False), (1, False, 1, False),
+                                                 (1, True, 0, False), (1, True, 1, True)):
+            inv = replace(view.inventory, deathbomb_frames=frames, bomb_ready=ready, bomb_reserves=reserves)
+            action, alternatives = policy.recommend_with_alternatives(replace(view, inventory=inv))
+            self.assertEqual(bool(action & Action.BOMB), expected)
+            self.assertTrue(all(bool(a & Action.BOMB) == expected for a in alternatives))
+
+    def test_invulnerability_suppresses_predictive_bomb_but_not_rescue(self) -> None:
+        view = observe(make_snapshot(power=20, player=PLAYER, enemy_bullets=(make_bullet(*PLAYER),)))
+        inv = replace(view.inventory, invulnerable_frames=6, bomb_ready=True)
+        policy = EvasivePolicy()
+        self.assertNotIn(Action.BOMB, policy.decide(replace(view, inventory=inv)))
+        rescue = replace(inv, deathbomb_frames=8)
+        self.assertIn(Action.BOMB, policy.decide(replace(view, inventory=rescue)))
+
     def test_bombs_when_a_bullet_is_already_on_the_player(self) -> None:
         # Nothing can be reached: the bullet is hit on the very first frame.
         action = self.decide(power=20, enemy_bullets=(make_bullet(*PLAYER),))
@@ -253,6 +273,10 @@ class EvasivePolicyTests(unittest.TestCase):
             self.assertEqual(action, direction | Action.DOWN | Action.SHOOT)
             self.assertIn(action, alternatives)
 
+        warning = replace(make_laser(0, 100), active=False)
+        snapshot = make_snapshot(player=(-179.2, 428.82), enemy_bullets=bullets, enemy_lasers=(warning,))
+        self.assertIn(Action.RIGHT, self.policy.recommend(observe(snapshot)))
+
         for hazards in (dict(enemies=(make_enemy(-179.2, 330.0),)),
                         dict(enemy_lasers=(make_laser(0.0, 100.0),))):
             snapshot = make_snapshot(player=(-179.2, 428.82), enemy_bullets=bullets, **hazards)
@@ -323,6 +347,8 @@ class EvasivePolicyTests(unittest.TestCase):
         outside = replace(field, enemy_bullets=ring + (distant,))
         self.assertEqual(self.policy.recommend(observe(outside)), action)
         self.assertNotIn(Action.BOMB, action)
+        warning = replace(make_laser(0, 100), active=False)
+        self.assertIsNotNone(dodging.ring_target(replace(field, enemy_lasers=(warning,)), 12))
         partial = replace(field, enemy_bullets=ring[:32])
         self.assertIsNone(dodging.ring_target(partial, 12))
         side = replace(field, player=Point(-160.0, 224.0))
