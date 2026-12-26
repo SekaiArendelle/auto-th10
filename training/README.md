@@ -255,11 +255,14 @@ These entry points require a [verified TH10 executable](../README.md#manual-test
 already running in a live stage entered by hand. They use the background-input bridge:
 
 ```powershell
-pixi run python -m training.evaluate --episodes 3 --policy evasive
-pixi run python -m training.collect --out runs/first.jsonl
+pixi run play --game th10 --episodes 3 --policy evasive
+pixi run python -m training.collect --game th10 --out runs/first.jsonl
 pixi run python -m training.train
 pixi run python -m training.evaluate_model --checkpoint runs/policy/latest.pt
 ```
+
+For scripted play and collection, `--game` defaults to `th10`, currently the only
+verified backend. Other names are rejected before opening a session.
 
 Use a short smoke run before a longer training session, with an unused checkpoint directory:
 

@@ -12,9 +12,7 @@ import json
 import pathlib
 import time
 
-from auto_th10 import Settings, Th10Env
-
-from . import dataset
+from . import dataset, games
 from .loop import Step, run_episodes
 from .policy import POLICIES
 
@@ -26,6 +24,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m training.collect",
         description="Record a scripted policy's trajectory against a running game.",
     )
+    games.add_game_argument(parser)
     parser.add_argument("--policy", choices=sorted(POLICIES), default="evasive")
     parser.add_argument(
         "--episodes",
@@ -48,10 +47,12 @@ def main(argv: list[str] | None = None) -> int:
     output = args.out or DEFAULT_DIRECTORY / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
     output.parent.mkdir(parents=True, exist_ok=True)
     policy = POLICIES[args.policy]()
-    settings = Settings.for_episodes(args.episodes)
     written = 0
 
-    with Th10Env(settings=settings) as env, output.open("w", encoding="utf-8") as stream:
+    with (
+        games.make_environment(args.game, args.episodes) as env,
+        output.open("w", encoding="utf-8") as stream,
+    ):
 
         def record(step: Step) -> None:
             nonlocal written
