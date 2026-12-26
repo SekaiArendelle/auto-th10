@@ -16,7 +16,7 @@ gymnasium = ">=1.0"
 numpy = ">=2.3.2"
 torch = ">=2.9"
 tensorboard = ">=2.21"
-clang-format = "==20.1.8"
+clang-format = ">=20,<21"
 
 [tasks]
 python = ".pixi/envs/default/python.exe"
