@@ -47,18 +47,15 @@ static const action_entry ACTIONS[] = {
 
 #define ACTION_COUNT (sizeof(ACTIONS) / sizeof(ACTIONS[0]))
 
-static bool g_json = false;
-static bool g_verbose = false;
-static input_backend g_input_backend = INPUT_BACKEND_BACKGROUND;
-static th10_session *g_session = NULL;
-static uint32_t g_action_mask = 0;
-static volatile LONG g_interrupted = 0;
+/* SetConsoleCtrlHandler has no user-data parameter and invokes the handler
+ * on another thread. Share only this flag, accessed through InterlockedExchange. */
+static volatile LONG interrupted = 0;
 
 static const char *input_backend_name(input_backend backend) {
     return backend == INPUT_BACKEND_BACKGROUND ? "background" : "foreground";
 }
 
-static void print_usage(void) {
+static void print_usage(input_backend backend) {
     printf("Usage: th10ctl [options] [command [arguments...]]\n"
            "\n"
            "Drives a running Touhou 10 (Mountain of Faith) process through the\n"
@@ -95,14 +92,14 @@ static void print_usage(void) {
            "\n"
            "Actions: left right up down shoot focus bomb escape\n"
            "\n"
-           "An action spec is a space or comma separated list; '+' and '-' adjust what\n"
-           "is held instead of replacing it:\n"
+           "Each hold starts with no actions. Separate names with spaces or commas;\n"
+           "use '+' and '-' to adjust actions within the same command:\n"
            "  th10ctl hold \"shoot focus\" 500     hold both for 500 ms\n"
-           "  th10ctl hold \"+left\" 300          add left to the held actions\n"
-           "  th10ctl hold none 100              release everything for 100 ms\n"
+           "  th10ctl hold \"shoot +left\" 300     add left to shoot\n"
+           "  th10ctl hold none 100              hold no actions for 100 ms\n"
            "  th10ctl --input-backend foreground hold left 300\n"
            "                                           use focus plus desktop input\n");
-    printf("\nSelected input backend: %s\n", input_backend_name(g_input_backend));
+    printf("\nSelected input backend: %s\n", input_backend_name(backend));
 }
 
 #define RETURN_TAG_NAME(tag_value)                                                                 \
@@ -277,7 +274,7 @@ static void format_actions(uint32_t mask, char *buffer, size_t size) {
     }
 }
 
-static void print_open_failure(const th10_open_result *result) {
+static void print_open_failure(const th10_open_result *result, bool json) {
     uint32_t win32_error = 0;
     bool has_win32_error = false;
 
@@ -294,7 +291,7 @@ static void print_open_failure(const th10_open_result *result) {
         break;
     }
 
-    if (g_json) {
+    if (json) {
         fputs("{\"error\":\"open\",\"tag\":\"", stderr);
         fputs(open_tag_name(result->tag), stderr);
         fputc('"', stderr);
@@ -315,43 +312,26 @@ static void print_open_failure(const th10_open_result *result) {
     }
 }
 
-typedef enum attach_mode {
-    ATTACH_QUIET,  /* report neither failures nor success */
-    ATTACH_NORMAL, /* report failures only */
-} attach_mode;
+static bool open_session(bool json, th10_session **out) {
+    th10_open_result result = th10_open();
 
-static bool attach_session(attach_mode mode) {
-    th10_open_result result;
-
-    if (g_session != NULL) {
-        return true;
-    }
-    result = th10_open();
     if (result.tag != TH10_OPEN_SUCCESS) {
-        if (mode != ATTACH_QUIET) {
-            print_open_failure(&result);
-        }
+        print_open_failure(&result, json);
         return false;
     }
-    g_session = result.value.session;
-    g_action_mask = 0;
+    *out = result.value.session;
+    result.value.session = NULL;
     return true;
 }
 
-static bool detach_session(void) {
-    th10_close_result result;
+static bool close_session(th10_session *session, bool json) {
+    th10_close_result result = th10_close(session);
 
-    if (g_session == NULL) {
-        return true;
-    }
-    result = th10_close(g_session);
-    g_session = NULL;
-    g_action_mask = 0;
     if (result.tag == TH10_CLOSE_SUCCESS) {
         return true;
     }
 
-    if (g_json) {
+    if (json) {
         fputs("{\"error\":\"close\",\"tag\":\"", stderr);
         fputs(close_tag_name(result.tag), stderr);
         fputs("\"", stderr);
@@ -443,8 +423,8 @@ static void print_snapshot_json(const th10_snapshot *snapshot) {
     fputs("]}\n", stdout);
 }
 
-static void print_snapshot_failure(const th10_snapshot_result *result) {
-    if (g_json) {
+static void print_snapshot_failure(const th10_snapshot_result *result, bool json) {
+    if (json) {
         fputs("{\"error\":\"snapshot\",\"tag\":\"", stderr);
         fputs(snapshot_tag_name(result->tag), stderr);
         fputc('"', stderr);
@@ -480,43 +460,40 @@ static void print_snapshot_failure(const th10_snapshot_result *result) {
     }
 }
 
-static bool read_snapshot(th10_snapshot *snapshot) {
+static bool read_snapshot(th10_session *session, th10_snapshot *snapshot, bool json) {
     th10_snapshot_result result;
 
-    result = th10_read_snapshot(g_session, snapshot);
+    result = th10_read_snapshot(session, snapshot);
     if (result.tag != TH10_SNAPSHOT_SUCCESS) {
-        print_snapshot_failure(&result);
+        print_snapshot_failure(&result, json);
         return false;
     }
     return true;
 }
 
-static bool command_snapshot(void) {
+static bool command_snapshot(th10_session *session, bool json, bool verbose) {
     th10_snapshot snapshot;
     bool ok;
 
-    if (!attach_session(ATTACH_NORMAL)) {
-        return false;
-    }
     th10_snapshot_init(&snapshot);
-    ok = read_snapshot(&snapshot);
+    ok = read_snapshot(session, &snapshot, json);
     if (ok) {
-        if (g_json) {
+        if (json) {
             print_snapshot_json(&snapshot);
         } else {
-            print_snapshot_human(&snapshot, g_verbose);
+            print_snapshot_human(&snapshot, verbose);
         }
     }
     th10_snapshot_destroy(&snapshot);
     return ok;
 }
 
-static bool report_focus(const th10_focus_result *result) {
+static bool report_focus(const th10_focus_result *result, bool json) {
     if (result->tag == TH10_FOCUS_SUCCESS) {
         return true;
     }
 
-    if (g_json) {
+    if (json) {
         fputs("{\"error\":\"focus\",\"tag\":\"", stderr);
         fputs(focus_tag_name(result->tag), stderr);
         fputs("\"", stderr);
@@ -535,18 +512,15 @@ static bool report_focus(const th10_focus_result *result) {
     return false;
 }
 
-static bool command_focus(void) {
+static bool command_focus(th10_session *session, bool json) {
     th10_focus_result result;
 
-    if (!attach_session(ATTACH_NORMAL)) {
-        return false;
-    }
-    result = th10_focus(g_session);
-    if (!report_focus(&result)) {
+    result = th10_focus(session);
+    if (!report_focus(&result, json)) {
         return false;
     }
 
-    if (g_json) {
+    if (json) {
         fputs("{\"focus\":\"success\"}\n", stdout);
     } else {
         fputs("focus: ok\n", stdout);
@@ -554,24 +528,21 @@ static bool command_focus(void) {
     return true;
 }
 
-static bool command_watch(int interval_ms, long count) {
+static bool command_watch(th10_session *session, int interval_ms, long count, bool json) {
     th10_snapshot snapshot;
     ULONGLONG start;
     long iteration = 0;
 
-    if (!attach_session(ATTACH_NORMAL)) {
-        return false;
-    }
     th10_snapshot_init(&snapshot);
     start = GetTickCount64();
     while (count <= 0 || iteration < count) {
         const double elapsed = (double)(GetTickCount64() - start) / 1000.0;
 
-        if (!read_snapshot(&snapshot)) {
+        if (!read_snapshot(session, &snapshot, json)) {
             th10_snapshot_destroy(&snapshot);
             return false;
         }
-        if (g_json) {
+        if (json) {
             print_snapshot_json(&snapshot);
         } else {
             printf("%7.2fs  player=(%7.2f,%7.2f)  score=%lu  power=%u  lives=%d  bullets=%zu  lasers=%zu"
@@ -588,8 +559,8 @@ static bool command_watch(int interval_ms, long count) {
         }
         Sleep((DWORD)interval_ms);
 
-        if (InterlockedExchange(&g_interrupted, 0) != 0) {
-            if (!g_json) {
+        if (InterlockedExchange(&interrupted, 0) != 0) {
+            if (!json) {
                 fputs("watch interrupted\n", stdout);
             }
             break;
@@ -601,6 +572,7 @@ static bool command_watch(int interval_ms, long count) {
 
 typedef struct window_scan {
     size_t count;
+    bool json;
 } window_scan;
 
 static BOOL CALLBACK scan_window(HWND window, LPARAM parameter) {
@@ -630,7 +602,7 @@ static BOOL CALLBACK scan_window(HWND window, LPARAM parameter) {
         CloseHandle(process);
     }
 
-    if (g_json) {
+    if (scan->json) {
         if (scan->count != 0) {
             putchar(',');
         }
@@ -648,22 +620,22 @@ static BOOL CALLBACK scan_window(HWND window, LPARAM parameter) {
     return TRUE;
 }
 
-static bool command_windows(void) {
-    window_scan scan = {0};
+static bool command_windows(bool json) {
+    window_scan scan = {.json = json};
 
-    if (g_json) {
+    if (json) {
         putchar('[');
     } else {
         fputs("visible top level windows:\n", stdout);
     }
     if (!EnumWindows(scan_window, (LPARAM)&scan)) {
         fprintf(stderr, "EnumWindows failed (win32 error %lu)\n", (unsigned long)GetLastError());
-        if (g_json) {
+        if (json) {
             fputs("]\n", stdout);
         }
         return false;
     }
-    if (g_json) {
+    if (json) {
         fputs("]\n", stdout);
     } else if (scan.count == 0) {
         fputs("  (none)\n", stdout);
@@ -675,7 +647,7 @@ static bool to_wide(const char *text, wchar_t *output, size_t capacity) {
     return MultiByteToWideChar(CP_ACP, 0, text, -1, output, (int)capacity) != 0;
 }
 
-static bool command_launch(const char *executable, int timeout_ms) {
+static bool command_launch(const char *executable, int timeout_ms, bool json) {
     STARTUPINFOW startup;
     PROCESS_INFORMATION process;
     wchar_t path[32768];
@@ -718,15 +690,17 @@ static bool command_launch(const char *executable, int timeout_ms) {
 
     deadline = GetTickCount64() + (ULONGLONG)timeout_ms;
     while (GetTickCount64() < deadline) {
-        if (attach_session(ATTACH_QUIET)) {
-            if (g_json) {
+        th10_open_result result = th10_open();
+
+        if (result.tag == TH10_OPEN_SUCCESS) {
+            if (json) {
                 fputs("{\"launch\":\"success\",\"executable\":", stdout);
                 print_json_string(executable);
                 fputs("}\n", stdout);
             } else {
                 printf("launched %s and attached\n", executable);
             }
-            return true;
+            return close_session(result.value.session, json);
         }
         Sleep(250);
     }
@@ -735,14 +709,11 @@ static bool command_launch(const char *executable, int timeout_ms) {
 }
 
 /* Reports the screen the game is on, read from its own state words. */
-static bool command_state(void) {
+static bool command_state(th10_session *session, bool json) {
     th10_state state;
 
-    if (!attach_session(ATTACH_NORMAL)) {
-        return false;
-    }
-    state = th10_read_state(g_session);
-    if (g_json) {
+    state = th10_read_state(session);
+    if (json) {
         printf("{\"state\":\"%s\"}\n", state_name(state));
     } else {
         printf("state: %s\n", state_name(state));
@@ -752,14 +723,11 @@ static bool command_state(void) {
 
 /* Reports the family of screen the game is on: one read of one word, no waiting,
  * and the cheap way to ask whether keys would land on a stage at all. */
-static bool command_scene(void) {
+static bool command_scene(th10_session *session, bool json) {
     th10_scene scene;
 
-    if (!attach_session(ATTACH_NORMAL)) {
-        return false;
-    }
-    scene = th10_read_scene(g_session);
-    if (g_json) {
+    scene = th10_read_scene(session);
+    if (json) {
         printf("{\"scene\":\"%s\"}\n", scene_name(scene));
     } else {
         printf("scene: %s\n", scene_name(scene));
@@ -772,8 +740,8 @@ static bool command_scene(void) {
 static bool parse_long(const char *text, long minimum, long maximum, long *out);
 
 /* Only a READ_FAILED tag carries memory diagnostics. */
-static bool report_read_failure(const char *command, const th10_read_failure *failure) {
-    if (g_json) {
+static bool report_read_failure(const char *command, const th10_read_failure *failure, bool json) {
+    if (json) {
         fprintf(stderr, "{\"error\":\"%s\"}\n", command);
     } else if (failure != NULL) {
         fprintf(stderr,
@@ -787,8 +755,8 @@ static bool report_read_failure(const char *command, const th10_read_failure *fa
     return false;
 }
 
-static bool report_write_failure(th10_write_result result) {
-    if (g_json) {
+static bool report_write_failure(th10_write_result result, bool json) {
+    if (json) {
         fputs("{\"error\":\"screen\"}\n", stderr);
         return false;
     }
@@ -802,7 +770,7 @@ static bool report_write_failure(th10_write_result result) {
                 (int)result.value.invalid_argument.count - 1);
         break;
     case TH10_WRITE_READ_FAILED:
-        return report_read_failure("screen", &result.value.read_failed);
+        return report_read_failure("screen", &result.value.read_failed, json);
     case TH10_WRITE_FAILED:
         fprintf(stderr,
                 "screen failed: WriteProcessMemory at 0x%llx requested %zu bytes, wrote %zu "
@@ -828,13 +796,10 @@ static bool report_write_failure(th10_write_result result) {
  * side of the same field: `screen 90` highlights 終 on the name entry, and one
  * `hold shoot` after it writes the record - the eighteen presses the grid would
  * otherwise cost are not needed, and neither is the foreground. */
-static bool command_screen(const char *cursor_text) {
+static bool command_screen(th10_session *session, const char *cursor_text, bool json) {
     th10_screen_result result;
     const char *screen;
 
-    if (!attach_session(ATTACH_NORMAL)) {
-        return false;
-    }
     if (cursor_text != NULL) {
         th10_write_result written;
         long entry = 0;
@@ -843,23 +808,23 @@ static bool command_screen(const char *cursor_text) {
             fprintf(stderr, "screen: '%s' is not a cursor position\n", cursor_text);
             return false;
         }
-        written = th10_write_screen_cursor(g_session, (int32_t)entry);
+        written = th10_write_screen_cursor(session, (int32_t)entry);
         if (written.tag != TH10_WRITE_SUCCESS) {
-            return report_write_failure(written);
+            return report_write_failure(written, json);
         }
     }
-    result = th10_read_screen(g_session);
+    result = th10_read_screen(session);
     switch (result.tag) {
     case TH10_SCREEN_SUCCESS:
         break;
     case TH10_SCREEN_READ_FAILED:
-        return report_read_failure("screen", &result.value.read_failed);
+        return report_read_failure("screen", &result.value.read_failed, json);
     case TH10_SCREEN_INVALID_SESSION:
     default:
-        return report_read_failure("screen", NULL);
+        return report_read_failure("screen", NULL, json);
     }
     screen = screen_kind_name(result.value.state.kind);
-    if (g_json) {
+    if (json) {
         printf("{\"screen\":\"%s\",\"cursor\":%d}\n", screen, (int)result.value.state.cursor);
     } else {
         printf("screen: %s cursor=%d\n", screen, (int)result.value.state.cursor);
@@ -871,25 +836,22 @@ static bool command_screen(const char *cursor_text) {
  * stage is playing and freezes while it is paused. Read twice, it tells "the
  * game moved" from "the game stopped" - which is a different question from "the
  * pause menu is up", and the one `state` answers without waiting. */
-static bool command_frames(void) {
+static bool command_frames(th10_session *session, bool json) {
     th10_frames_result result;
     uint32_t frames;
 
-    if (!attach_session(ATTACH_NORMAL)) {
-        return false;
-    }
-    result = th10_read_stage_frames(g_session);
+    result = th10_read_stage_frames(session);
     switch (result.tag) {
     case TH10_FRAMES_SUCCESS:
         break;
     case TH10_FRAMES_READ_FAILED:
-        return report_read_failure("frames", &result.value.read_failed);
+        return report_read_failure("frames", &result.value.read_failed, json);
     case TH10_FRAMES_INVALID_SESSION:
     default:
-        return report_read_failure("frames", NULL);
+        return report_read_failure("frames", NULL, json);
     }
     frames = result.value.frames;
-    if (g_json) {
+    if (json) {
         printf("{\"frames\":%lu}\n", (unsigned long)frames);
     } else {
         printf("frames: %lu\n", (unsigned long)frames);
@@ -897,11 +859,8 @@ static bool command_frames(void) {
     return true;
 }
 
-static bool command_info(void) {
-    if (!attach_session(ATTACH_NORMAL)) {
-        return false;
-    }
-    if (g_json) {
+static bool command_info(bool json) {
+    if (json) {
         fputs("{\"attached\":true}\n", stdout);
     } else {
         fputs("attached to the game window\n", stdout);
@@ -912,15 +871,12 @@ static bool command_info(void) {
 /* Capturing needs neither the focus nor the foreground: PrintWindow makes the
  * window draw itself, so the game can stay in the background while we look at
  * it. This is why the command deliberately does not call th10_focus. */
-static bool command_capture(const char *path) {
+static bool command_capture(th10_session *session, const char *path, bool json) {
     th10_capture_result result;
     wchar_t wide[32768];
 
     if (path == NULL || *path == '\0') {
         path = "th10_capture.bmp";
-    }
-    if (!attach_session(ATTACH_NORMAL)) {
-        return false;
     }
     if (!to_wide(path, wide, sizeof(wide) / sizeof(wide[0]))) {
         fprintf(stderr, "shot: cannot convert path '%s' (win32 error %lu)\n", path,
@@ -928,9 +884,9 @@ static bool command_capture(const char *path) {
         return false;
     }
 
-    result = th10_capture(g_session, wide);
+    result = th10_capture(session, wide);
     if (result.tag != TH10_CAPTURE_SUCCESS) {
-        if (g_json) {
+        if (json) {
             fputs("{\"error\":\"capture\",\"tag\":\"", stderr);
             fputs(capture_tag_name(result.tag), stderr);
             fputs("\"", stderr);
@@ -947,7 +903,7 @@ static bool command_capture(const char *path) {
         return false;
     }
 
-    if (g_json) {
+    if (json) {
         fputs("{\"capture\":\"success\",\"path\":", stdout);
         print_json_string(path);
         printf(",\"width\":%lu,\"height\":%lu}\n", (unsigned long)result.width,
@@ -959,20 +915,17 @@ static bool command_capture(const char *path) {
     return true;
 }
 
-static bool command_input(uint32_t *mask) {
+static bool command_input(th10_session *session, input_backend backend, uint32_t mask, bool json) {
     th10_input_result result;
     th10_focus_result focus_result;
     char actions[128];
     const char *backend_name;
 
-    if (!attach_session(ATTACH_NORMAL)) {
-        return false;
-    }
-    if (g_input_backend == INPUT_BACKEND_BACKGROUND) {
+    if (backend == INPUT_BACKEND_BACKGROUND) {
         /* The in-process bridge feeds the word after DirectInput and joystick state
          * have been combined, so this command neither foregrounds the game nor sends
          * keys to the desktop. Repeated calls keep the bridge and refresh its lease. */
-        result = th10_enable_background_input(g_session);
+        result = th10_enable_background_input(session);
         if (result.tag != TH10_INPUT_SUCCESS) {
             goto input_failed;
         }
@@ -980,16 +933,16 @@ static bool command_input(uint32_t *mask) {
     } else {
         /* Foreground input is an explicit compatibility path. It intentionally
          * takes focus before th10_set_input() sends virtual keys to the desktop. */
-        focus_result = th10_focus(g_session);
-        if (!report_focus(&focus_result)) {
+        focus_result = th10_focus(session);
+        if (!report_focus(&focus_result, json)) {
             return false;
         }
         backend_name = "foreground";
     }
-    result = th10_set_input(g_session, *mask);
+    result = th10_set_input(session, mask);
     if (result.tag != TH10_INPUT_SUCCESS) {
 input_failed:
-        if (g_json) {
+        if (json) {
             fputs("{\"error\":\"input\",\"tag\":\"", stderr);
             fputs(input_tag_name(result.tag), stderr);
             fputs("\"", stderr);
@@ -1030,12 +983,11 @@ input_failed:
         return false;
     }
 
-    g_action_mask = *mask;
-    format_actions(*mask, actions, sizeof(actions));
-    if (g_json) {
+    format_actions(mask, actions, sizeof(actions));
+    if (json) {
         printf("{\"input\":\"success\",\"backend\":\"%s\",\"mask\":%lu,"
                "\"actions\":\"%s\"}\n",
-               backend_name, (unsigned long)*mask, actions);
+               backend_name, (unsigned long)mask, actions);
     } else {
         printf("input (%s): %s\n", backend_name, actions);
     }
@@ -1066,12 +1018,11 @@ static char *next_token(char **cursor) {
     return start;
 }
 
-static bool parse_action_spec(const char *spec, uint32_t current, uint32_t *out, char *error,
-                              size_t error_size) {
+static bool parse_action_spec(const char *spec, uint32_t *out, char *error, size_t error_size) {
     char buffer[256];
     char *cursor;
     char *token;
-    uint32_t mask = current;
+    uint32_t mask = 0;
     bool absolute_started = false;
     size_t index;
 
@@ -1153,25 +1104,15 @@ static bool parse_action_spec(const char *spec, uint32_t current, uint32_t *out,
     return true;
 }
 
-/* Presses the given actions, holds them for a fixed time, then puts the session
- * back the way it was. The press and the release have to be timed inside this
- * process rather than by whatever drives the tool: a game that polls its input
- * every frame cannot be driven by keystrokes whose duration depends on how
- * quickly the next command arrives. */
-static int command_hold(const char *spec, int duration_ms) {
-    uint32_t previous = g_action_mask;
-    uint32_t mask = 0;
-    char error[128];
+/* Keep press and release in the same process so command startup time cannot
+ * change how long the game sees the keys down. */
+static int command_hold(th10_session *session, input_backend backend, uint32_t mask, int duration_ms, bool json) {
     char actions[128];
     int remaining_ms;
     int refresh_ms;
     th10_input_result result;
 
-    if (!parse_action_spec(spec, previous, &mask, error, sizeof(error))) {
-        fprintf(stderr, "hold: %s\n", error);
-        return 1;
-    }
-    if (!command_input(&mask)) {
+    if (!command_input(session, backend, mask, json)) {
         return 1;
     }
     format_actions(mask, actions, sizeof(actions));
@@ -1186,36 +1127,36 @@ static int command_hold(const char *spec, int duration_ms) {
         Sleep((DWORD)slice_ms);
         remaining_ms -= slice_ms;
         refresh_ms -= slice_ms;
-        if (InterlockedExchange(&g_interrupted, 0) != 0) {
-            const bool restored = command_input(&previous);
+        if (InterlockedExchange(&interrupted, 0) != 0) {
+            const bool released = command_input(session, backend, TH10_ACTION_NONE, json);
 
-            if (!g_json) {
+            if (!json) {
                 fputs("hold interrupted\n", stderr);
             }
-            return restored ? 130 : 1;
+            return released ? 130 : 1;
         }
         if (remaining_ms > 0 && refresh_ms == 0) {
-            if (g_input_backend == INPUT_BACKEND_FOREGROUND) {
-                th10_focus_result focus_result = th10_focus(g_session);
+            if (backend == INPUT_BACKEND_FOREGROUND) {
+                th10_focus_result focus_result = th10_focus(session);
 
-                if (!report_focus(&focus_result)) {
-                    (void)command_input(&previous);
+                if (!report_focus(&focus_result, json)) {
+                    (void)command_input(session, backend, TH10_ACTION_NONE, json);
                     return 1;
                 }
             }
-            result = th10_set_input(g_session, mask);
+            result = th10_set_input(session, mask);
             if (result.tag != TH10_INPUT_SUCCESS) {
                 fprintf(stderr, "input lease refresh failed: %s\n", input_tag_name(result.tag));
-                (void)command_input(&previous);
+                (void)command_input(session, backend, TH10_ACTION_NONE, json);
                 return 1;
             }
             refresh_ms = 1000;
         }
     }
-    if (!g_json) {
+    if (!json) {
         printf("held %s for %d ms\n", actions, duration_ms);
     }
-    return command_input(&previous) ? 0 : 1;
+    return command_input(session, backend, TH10_ACTION_NONE, json) ? 0 : 1;
 }
 
 static bool parse_long(const char *text, long minimum, long maximum, long *out) {
@@ -1236,22 +1177,26 @@ static bool parse_long(const char *text, long minimum, long maximum, long *out) 
 
 static BOOL WINAPI console_control_handler(DWORD type) {
     if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT) {
-        InterlockedExchange(&g_interrupted, 1);
+        InterlockedExchange(&interrupted, 1);
         return TRUE;
     }
     return FALSE;
 }
 
 int main(int argc, char **argv) {
+    bool json = false;
+    bool verbose = false;
+    input_backend backend = INPUT_BACKEND_BACKGROUND;
+    th10_session *session = NULL;
     int index = 1;
     const char *command;
     int status;
 
     while (index < argc && argv[index][0] == '-') {
         if (strcmp(argv[index], "-j") == 0 || strcmp(argv[index], "--json") == 0) {
-            g_json = true;
+            json = true;
         } else if (strcmp(argv[index], "-v") == 0 || strcmp(argv[index], "--verbose") == 0) {
-            g_verbose = true;
+            verbose = true;
         } else if (strcmp(argv[index], "--input-backend") == 0) {
             if (index + 1 >= argc) {
                 fputs("--input-backend: expected 'background' or 'foreground'\n", stderr);
@@ -1259,52 +1204,54 @@ int main(int argc, char **argv) {
             }
             ++index;
             if (strcmp(argv[index], "background") == 0) {
-                g_input_backend = INPUT_BACKEND_BACKGROUND;
+                backend = INPUT_BACKEND_BACKGROUND;
             } else if (strcmp(argv[index], "foreground") == 0) {
-                g_input_backend = INPUT_BACKEND_FOREGROUND;
+                backend = INPUT_BACKEND_FOREGROUND;
             } else {
                 fprintf(stderr, "--input-backend: unknown backend '%s'\n", argv[index]);
                 return 2;
             }
         } else if (strcmp(argv[index], "-h") == 0 || strcmp(argv[index], "--help") == 0) {
-            print_usage();
+            print_usage(backend);
             return 0;
         } else {
             fprintf(stderr, "unknown option '%s'\n\n", argv[index]);
-            print_usage();
+            print_usage(backend);
             return 2;
         }
         ++index;
     }
 
     if (index >= argc) {
-        print_usage();
+        print_usage(backend);
         return 2;
     }
 
     command = argv[index++];
     if (strcmp(command, "help") == 0) {
-        print_usage();
+        print_usage(backend);
         return 0;
     }
     if (strcmp(command, "snapshot") == 0) {
-        status = command_snapshot() ? 0 : 1;
+        status = open_session(json, &session) && command_snapshot(session, json, verbose) ? 0 : 1;
     } else if (strcmp(command, "focus") == 0) {
-        status = command_focus() ? 0 : 1;
+        status = open_session(json, &session) && command_focus(session, json) ? 0 : 1;
     } else if (strcmp(command, "info") == 0) {
-        status = command_info() ? 0 : 1;
+        status = open_session(json, &session) && command_info(json) ? 0 : 1;
     } else if (strcmp(command, "scene") == 0) {
-        status = command_scene() ? 0 : 1;
+        status = open_session(json, &session) && command_scene(session, json) ? 0 : 1;
     } else if (strcmp(command, "state") == 0) {
-        status = command_state() ? 0 : 1;
+        status = open_session(json, &session) && command_state(session, json) ? 0 : 1;
     } else if (strcmp(command, "screen") == 0) {
-        status = command_screen(index < argc ? argv[index] : NULL) ? 0 : 1;
+        status = open_session(json, &session) &&
+                 command_screen(session, index < argc ? argv[index] : NULL, json) ? 0 : 1;
     } else if (strcmp(command, "frames") == 0) {
-        status = command_frames() ? 0 : 1;
+        status = open_session(json, &session) && command_frames(session, json) ? 0 : 1;
     } else if (strcmp(command, "shot") == 0) {
-        status = command_capture(index < argc ? argv[index] : NULL) ? 0 : 1;
+        status = open_session(json, &session) &&
+                 command_capture(session, index < argc ? argv[index] : NULL, json) ? 0 : 1;
     } else if (strcmp(command, "windows") == 0) {
-        status = command_windows() ? 0 : 1;
+        return command_windows(json) ? 0 : 1;
     } else if (strcmp(command, "launch") == 0) {
         long timeout_ms = 30000;
 
@@ -1316,7 +1263,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "launch: bad timeout '%s'\n", argv[index + 1]);
             return 2;
         }
-        status = command_launch(argv[index], (int)timeout_ms) ? 0 : 1;
+        return command_launch(argv[index], (int)timeout_ms, json) ? 0 : 1;
     } else if (strcmp(command, "watch") == 0) {
         long interval_ms = 100;
         long count = 10; /* a run that never ends is a trap for callers */
@@ -1330,8 +1277,10 @@ int main(int argc, char **argv) {
             return 2;
         }
         (void)SetConsoleCtrlHandler(console_control_handler, TRUE);
-        status = command_watch((int)interval_ms, count) ? 0 : 1;
+        status = open_session(json, &session) && command_watch(session, (int)interval_ms, count, json) ? 0 : 1;
     } else if (strcmp(command, "hold") == 0) {
+        char error[128];
+        uint32_t mask = 0;
         DWORD handler_error;
         long duration_ms = 0;
 
@@ -1343,9 +1292,13 @@ int main(int argc, char **argv) {
             fputs("hold: expected a duration in milliseconds, e.g. 'hold left 300'\n", stderr);
             return 2;
         }
+        if (!parse_action_spec(argv[index], &mask, error, sizeof(error))) {
+            fprintf(stderr, "hold: %s\n", error);
+            return 1;
+        }
         if (!SetConsoleCtrlHandler(console_control_handler, TRUE)) {
             handler_error = GetLastError();
-            if (g_json) {
+            if (json) {
                 fprintf(stderr,
                         "{\"error\":\"console_control_handler\",\"win32_error\":%lu}\n",
                         (unsigned long)handler_error);
@@ -1355,7 +1308,10 @@ int main(int argc, char **argv) {
             }
             return 1;
         }
-        status = command_hold(argv[index], (int)duration_ms);
+        if (!open_session(json, &session)) {
+            return 1;
+        }
+        status = command_hold(session, backend, mask, (int)duration_ms, json);
     } else if (strcmp(command, "input") == 0) {
         fprintf(stderr,
                 "input: a one-shot process cannot hold an action down because th10_close()\n"
@@ -1364,11 +1320,11 @@ int main(int argc, char **argv) {
         return 2;
     } else {
         fprintf(stderr, "unknown command '%s'\n\n", command);
-        print_usage();
+        print_usage(backend);
         return 2;
     }
 
-    if (!detach_session()) {
+    if (session != NULL && !close_session(session, json)) {
         return 1;
     }
     return status;

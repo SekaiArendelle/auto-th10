@@ -79,6 +79,11 @@ if(AUTO_TH10_BUILD_TESTS)
     target_link_libraries(test_c_api PRIVATE th10_core)
     add_test(NAME c_api COMMAND test_c_api)
     if(AUTO_TH10_BUILD_TOOLS)
+        add_executable(test_cli_session tests/c/test_cli_session.c)
+        target_link_libraries(test_cli_session PRIVATE th10_core)
+        add_test(NAME cli_session COMMAND "${CMAKE_COMMAND}"
+            "-DCLI=$<TARGET_FILE:test_cli_session>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/c/cli_session.cmake"
+        )
         add_test(NAME cli_default_backend_selection COMMAND th10ctl --help)
         set_tests_properties(cli_default_backend_selection PROPERTIES
             PASS_REGULAR_EXPRESSION "Selected input backend: background"
