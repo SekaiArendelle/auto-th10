@@ -27,7 +27,7 @@ The editable Python package uses its own persistent scikit-build-core directory:
 imports rebuild the release extension after C changes, not the debug CLI.
 
 The `dev` preset enables `AUTO_TH10_BUILD_PYTHON`, `AUTO_TH10_BUILD_TOOLS` and
-`AUTO_TH10_BUILD_TESTS` by default. To isolate the C API without the binding
+`AUTO_TH10_BUILD_TESTS` by default. To isolate both C libraries without the bindings
 or CLI, use a separate directory so the reduced configuration cannot affect `ctl`:
 
 ```powershell
@@ -40,6 +40,10 @@ pixi run ctest --test-dir build/core-only --output-on-failure
 
 - Extend [test_c_api.c](c/test_c_api.c) for public result tags, invalid arguments and session or snapshot lifetimes.
   Check both retained storage after `clear` and released storage after `destroy`.
+- [test_th11_api.c](c/test_th11_api.c) links only the public TH11 library. Exercise synthetic
+  scene reads and snapshot reuse in [test_th11_snapshot.c](c/test_th11_snapshot.c), without CPython.
+  [test_th11_input.c](c/test_th11_input.c) simulates failed attachment cleanup and lease retention.
+  Check tuple shapes and exception mapping separately in [test_th11_mapping.c](c/test_th11_mapping.c).
 - Use [test_native_mapping.c](c/test_native_mapping.c) for C-to-Python result mapping.
 - Add `unittest` cases in `tests/python/test_*.py`. Reuse [fakes.py](python/fakes.py) for snapshots and sessions;
   patch the constructor the owner calls instead of injecting an already-owned session.

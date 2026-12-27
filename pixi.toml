@@ -46,6 +46,7 @@ analyze = { cmd = '"$AUTO_TH10_CMAKE" --build build/analysis', depends-on = ["co
 test-c = { cmd = '"$AUTO_TH10_CTEST" --preset dev', depends-on = ["build"] }
 # Run `pixi run build` first; trailing arguments are appended, e.g. `pixi run ctl snapshot`.
 ctl = "build/dev/th10ctl.exe"
+ctl11 = '"$AUTO_TH10_PYTHON" -m auto_th11'
 # Enter a stage first. Defaults to one episode with the evasive policy.
 play = '"$AUTO_TH10_PYTHON" -m training.evaluate'
 configure-release = '"$AUTO_TH10_CMAKE" --preset release --fresh -DCMAKE_MAKE_PROGRAM="$AUTO_TH10_NINJA" -DCMAKE_C_COMPILER="$AUTO_TH10_GCC" -DPython3_EXECUTABLE="$AUTO_TH10_PYTHON"'

@@ -2,7 +2,7 @@ import math
 import unittest
 from types import SimpleNamespace
 
-from auto_th import Action, Movement, Pickup, PickupEffect, Point
+from auto_th import Action, EnemyLaser, Movement, Pickup, PickupEffect, Point
 from training import dodging
 
 
@@ -47,7 +47,7 @@ class MovementTests(unittest.TestCase):
         self.assertEqual(forecast, (dodging.box(15.0, 200.0, 3.0, 3.0),) * 3)
 
     def test_laser_reach_uses_observed_speed(self) -> None:
-        laser = SimpleNamespace(x=0.0, y=200.0, radian=0.0, width=4.0, height=50.0)
+        laser = EnemyLaser(x=0.0, y=200.0, radian=0.0, width=4.0, height=50.0)
         snapshot = SimpleNamespace(player=Point(10.0, 213.0), enemy_lasers=(laser,), movement=MOVEMENT)
         self.assertEqual(len(dodging.laser_paths(snapshot, (), 0, 2, 0.0)), 1)
 

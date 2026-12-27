@@ -308,7 +308,7 @@ def _distance_key(entity: Point, player: Point) -> tuple[float, float, float]:
 
 def _laser_distance_key(laser: EnemyLaser, player: Point) -> tuple[float, float, float]:
     """Rank a laser by its conservative body rather than its distant origin."""
-    centre_x, centre_y, half_width, half_height, _, _ = laser_box(laser)
+    centre_x, centre_y, half_width, half_height, _, _, _ = laser_box(laser)
     distance_x = max(0.0, abs(player.x - centre_x) - half_width)
     distance_y = max(0.0, abs(player.y - centre_y) - half_height)
     return (distance_x**2 + distance_y**2, laser.x, laser.y)
