@@ -322,13 +322,51 @@ class Th11Tests(unittest.TestCase):
             self.session.stop.assert_called_once()
             self.assertEqual(self.session.status.return_value, (2, 3, 0, 1, 1))
 
+    def test_long_stall_waits_for_one_real_frame_without_resampling(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        with Th11Env() as env:
+            env.reset()
+            self.session.snapshot.reset_mock()
+            self.session.set_input.reset_mock()
+            frozen = (10, 0, 0, 1, 1)
+            resumed = (11, 0, 0, 1, 1)
+            with (
+                patch.object(self.session, "status", return_value=frozen, side_effect=[frozen] * 3 + [resumed] * 3),
+                patch("auto_th11.env.time.monotonic", side_effect=[0, 0.01, 1, 29.9]),
+                patch("auto_th11.env.time.sleep") as sleep,
+            ):
+                transition = env.step(Action.SHOOT)
+            self.assertEqual(sleep.call_args_list, [call(0.001), call(0.010), call(0.010)])
+            self.assertEqual(transition.next_observation.clock, 11)
+            self.assertEqual(transition.frames, 1)
+            self.assertEqual(env.frames, 1)
+            self.session.snapshot.assert_called_once_with()
+            self.session.stop.assert_not_called()
+            self.assertEqual(self.session.set_input.call_args_list, [call(Action.SHOOT)] * 3 + [call(Action.NONE)])
+
+    def test_pause_during_long_stall_never_resumes_the_game(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        with Th11Env() as env:
+            env.reset()
+            self.session.set_input.reset_mock()
+            self.session.status.side_effect = [(10, 0, 0, 1, 1), (10, 3, 0, 1, 1), (10, 3, 0, 1, 1)]
+            with patch("auto_th11.env.time.monotonic", side_effect=[0, 2]):
+                with self.assertRaisesRegex(RuntimeError, "Unexpected TH11 menu"):
+                    env.step(Action.SHOOT)
+            self.assertNotIn(call(Action.ESCAPE), self.session.set_input.call_args_list)
+            self.session.set_input.assert_called_with(Action.NONE)
+            self.session.stop.assert_called_once()
+            self.assertEqual(env.frames, 0)
+
     def test_stalled_clock_reports_state_and_releases_input(self) -> None:
         self.session.set_input.side_effect = self.apply
         with Th11Env() as env:
             env.reset()
-            with patch("auto_th11.env.time.monotonic", side_effect=[0, 0.01, 1, 1, 1]):
-                with self.assertRaisesRegex(TimeoutError, "stalled.*clock=10"):
+            with patch("auto_th11.env.time.monotonic", side_effect=[0, 0.01, 30, 30, 30]):
+                with self.assertRaisesRegex(TimeoutError, "stalled for 30s.*clock=10"):
                     env.step(Action.SHOOT)
+            self.assertEqual(env.frames, 0)
+            self.assertEqual(self.session.status.return_value, (10, 3, 0, 1, 1))
             self.session.stop.assert_called_once()
             self.session.set_input.assert_called_with(Action.NONE)
 

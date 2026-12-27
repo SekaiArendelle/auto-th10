@@ -288,6 +288,10 @@ or writing game memory. TH11 can be foreground for viewing. Unlike the TH10
 bridge this does not isolate physical input: avoid pressing gameplay keys or
 using a controller while watching. Switching away may still pause the game;
 the backend requests polling again but never auto-resumes an unexpected menu.
+If a window drag freezes the stage clock during a step, the backend keeps the
+same action pending and polls less often after one second. Only actual game
+frames count toward policy timers. After 30 seconds without progress it releases
+input, attempts to pause and reports a timeout.
 On a stage clear the backend releases input and waits past frame 30 of the
 new stage, since deferred setup can reset the clock a second time. Only the
 final stage clock contributes to the transition's frame count.

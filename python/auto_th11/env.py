@@ -164,7 +164,7 @@ class Th11Env:
             if action & Action.ESCAPE:
                 raise ValueError("Escape is reserved for environment control")
             started = time.monotonic()
-            deadline = started + 1.0
+            deadline = started + 30.0
             refresh = started + 0.05
             state = status(session)
             latest = previous.clock
@@ -178,13 +178,16 @@ class Th11Env:
                     while state.playing and state.stage == previous.stage and state.clock == latest:
                         now = time.monotonic()
                         if now >= deadline:
-                            raise TimeoutError(f"TH11 stage clock stalled for 1s: {state}")
+                            raise TimeoutError(f"TH11 stage clock stalled for 30s: {state}")
                         # A focus change may disable polling during the hold. Retry only
                         # on a stalled clock, never toggle an unexpected pause menu.
                         if now >= refresh:
                             session.set_input(action)
                             refresh = now + 0.05
-                        time.sleep(0.001)
+                        # A window drag can suspend the game loop without opening
+                        # a menu. Keep this step pending; poll faster than one
+                        # 60 Hz frame even when backing off during a long stall.
+                        time.sleep(0.001 if now - started < 1.0 else 0.010)
                         state = status(session)
                 finally:
                     session.set_input(Action.NONE)
