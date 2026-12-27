@@ -282,6 +282,17 @@ class EvasivePolicyTests(unittest.TestCase):
             snapshot = make_snapshot(player=(-179.2, 428.82), enemy_bullets=bullets, **hazards)
             self.assertIn(Action.LEFT, self.policy.recommend(observe(snapshot)))
 
+        # A distant ring shooter is present for forecasting but not in the walk.
+        ring = tuple(
+            make_bullet(40 * math.cos(a), 200 + 40 * math.sin(a), dx=0, dy=1)
+            for a in (math.tau * i / 32 for i in range(32))
+        )
+        view = observe(make_snapshot(
+            player=(-179.2, 428.82), enemies=(make_enemy(0, 200),), enemy_bullets=bullets + ring,
+        ))
+        self.assertIsNotNone(dodging.ring_target(view, 12))
+        self.assertIn(Action.RIGHT, self.policy.recommend(view))
+
         # Replan through this five-bullet gap, not the entire original wave.
         x, y = -179.2, 428.82
         steps = {key: (dx, dy) for key, dx, dy in dodging.moves()}

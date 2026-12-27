@@ -196,6 +196,14 @@ This is a preference for wider targets, not an estimate of their health. The nea
 quadratically to zero at the edge of the proximity range. Neither preference
 can override the survival check.
 
+Contact geometry is independent of the shot target: a small target can carry
+an expanding circle. The policy estimates body motion from mutually unambiguous
+matches over one to four game frames. It extrapolates positive radius changes
+for up to eight frames and never assumes further shrinkage. These are heuristics:
+new bodies, ambiguous crossings and sudden changes without a visible precursor
+use current geometry until motion can be measured. The default body scan includes
+size and projected travel; an explicit scan radius still limits centres.
+
 Against a single central enemy, a full circle of bullets translating together
 (no lasers) switches the endpoint preference to a moving tangent around the
 shooter. The aim is to draw successive volleys away from the next opening.

@@ -2,7 +2,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from auto_th import Action, Inventory, PickupEffect
+from auto_th import Action, ContactEnemy, Inventory, PickupEffect
 from auto_th10 import Resource, ResourceKind, _native
 from fakes import make_bullet, make_snapshot
 from training.policy import EvasivePolicy
@@ -39,6 +39,24 @@ class PolicyObservationTests(unittest.TestCase):
             with patch.object(policy, "_escape", wraps=policy._escape) as escape:
                 policy.decide(view)
                 self.assertEqual(len(escape.call_args.args[1]), expected)
+
+    def test_committed_body_motion_triggers_early_sidestep_at_bottom(self) -> None:
+        policy = EvasivePolicy()
+        view = make_snapshot(player=(0, 432)).to_observation()
+        body = ContactEnemy(0, 332, 24, 24, 88)
+        view = replace(view, enemies=(body,), movement=replace(view.movement, bottom=432))
+        policy.recommend(replace(view, enemies=(replace(body, y=328),)))
+        policy.commit(Action.SHOOT, frames=2)
+        policy.elapse(frames=2)
+        policy.recommend(replace(view, enemies=()))  # Uncommitted queries do not advance history.
+        with patch.object(policy, "_escape", wraps=policy._escape) as escape:
+            action = policy.recommend(view)
+            self.assertEqual(escape.call_args.args[1][0][5], 1)
+            self.assertTrue(action & (Action.LEFT | Action.RIGHT))
+            self.assertFalse(action & Action.BOMB)
+            policy.reset()
+            policy.recommend(view)
+            self.assertEqual(escape.call_args.args[1][0][5], 0)
 
     def test_bombs_depend_on_reserves_and_readiness_not_firepower(self) -> None:
         view = make_snapshot(player=(0, 400), enemy_bullets=(make_bullet(0, 400),)).to_observation()

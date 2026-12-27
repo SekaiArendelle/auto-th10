@@ -14,6 +14,7 @@ top of them differs, and `EvasivePolicy` says how.
 """
 
 import math
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Sequence
 
@@ -30,9 +31,13 @@ from auto_th import (
     Rect,
 )
 
-Box = tuple[float, float, float, float, float, float, bool]
+Box = tuple[float, float, float, float, float, float, bool, float]
 """One hazard as the search walks it: centre x and y, half width, half height,
-travel per frame in x and y, and whether to test the inscribed circle."""
+travel per frame in x and y, circle flag and radial growth per frame."""
+
+# Recorded TH11 contact circles grew by 4 px/frame, then slowed to 0.15.
+# Limit extrapolation of a short burst rather than projecting it indefinitely.
+GROWTH_FRAMES = 8
 
 # Default movement aliases retained for RL callers.
 FOCUS_SPEED = DEFAULT_MOVEMENT.focus_speed
@@ -142,10 +147,11 @@ def box(
     dx: float = 0.0,
     dy: float = 0.0,
     circular: bool = False,
+    growth: float = 0.0,
 ) -> Box:
     """Builds a hazard box. A name for the field order, for the tests and the
     snapshot conversion below."""
-    return (x, y, half_width, half_height, dx, dy, circular)
+    return (x, y, half_width, half_height, dx, dy, circular, growth)
 
 
 def laser_box(laser: EnemyLaser) -> Box:
@@ -240,7 +246,9 @@ def ring_forecast(
     reach = movement.normal_speed * horizon
     samples = []
     for frame in (horizon + 6, horizon + 12, horizon + 18):
-        for x, y, w, h, dx, dy, circular in boxes:
+        for x, y, w, h, dx, dy, circular, growth in boxes:
+            if growth:
+                w = h = w + growth * min(frame, GROWTH_FRAMES)
             px, py = x + frame * dx, y + frame * dy
             if abs(px - player.x) <= reach + w + buffer and abs(py - player.y) <= reach + h + buffer:
                 samples.append(box(px, py, w + buffer, h + buffer, circular=circular))
@@ -250,7 +258,7 @@ def ring_forecast(
 def ring_clearance(x: float, y: float, forecast: Sequence[Box]) -> float:
     """Charge for the deepest overlap, not the number of bullets in an arc."""
     depth = 0.0
-    for px, py, w, h, _, _, circular in forecast:
+    for px, py, w, h, _, _, circular, _ in forecast:
         if circular:
             depth = max(depth, w - math.hypot(px - x, py - y))
             continue
@@ -272,8 +280,13 @@ def _priority(hazard: Box, x: float, y: float, horizon: int) -> tuple[float, flo
     # Under crowding, a distant incoming shot can be more urgent than a
     # closer receding one. Rank by clearance to a stationary player; the
     # actual walk below still tests each candidate at discrete frames.
-    hx, hy, w, h, dx, dy, circular = hazard
+    hx, hy, w, h, dx, dy, circular, growth = hazard
     rx, ry = hx - x, hy - y
+    if growth:
+        return min(
+            (math.hypot(rx + dx * t, ry + dy * t) - w - growth * min(t, GROWTH_FRAMES), t)
+            for t in range(horizon + 1)
+        )
     speed_sq = dx * dx + dy * dy
     t = min(horizon, max(0.0, -(rx * dx + ry * dy) / speed_sq)) if speed_sq else 0.0
     rx += dx * t
@@ -282,28 +295,119 @@ def _priority(hazard: Box, x: float, y: float, horizon: int) -> tuple[float, flo
     return clearance, t
 
 
+def _body_motion(
+    enemies: Sequence[Rect], previous: Sequence[Rect], elapsed: int
+) -> dict[int, tuple[float, float, float]]:
+    """Infer only isolated one-to-one matches. List order is not identity."""
+    if not previous or not 0 < elapsed <= 4:
+        return {}
+    # Short windows and modest displacement gates trade missed fast bodies
+    # for fewer false velocities on spawn, teleport or dense crossings.
+    reach = 6.0 * elapsed
+    order = sorted((old.x, j) for j, old in enumerate(previous) if can_collide(old))
+    xs = [x for x, _ in order]
+    # Search a narrow strip and store only the two closest distances on
+    # either side. Overlapping spawns must not allocate a pair matrix.
+    best = [(math.inf, math.inf, -1)] * len(enemies)
+    reverse = [(math.inf, math.inf)] * len(previous)
+    for i, body in enumerate(enemies):
+        if not can_collide(body):
+            continue
+        for k in range(bisect_left(xs, body.x - reach), bisect_right(xs, body.x + reach)):
+            j = order[k][1]
+            old = previous[j]
+            if type(body) is not type(old) or body.width != old.width or body.height != old.height:
+                continue
+            distance = (body.x - old.x) ** 2 + (body.y - old.y) ** 2
+            if distance > reach * reach:
+                continue
+            first, second, index = best[i]
+            if distance < first:
+                best[i] = distance, first, j
+            elif distance < second:
+                best[i] = first, distance, index
+            first, second = reverse[j]
+            if distance < first:
+                reverse[j] = distance, first
+            elif distance < second:
+                reverse[j] = first, distance
+    # A nearby second body need not invalidate an almost stationary match.
+    # Reject competitors within twice the best distance on either side.
+    motion = {}
+    for i, (distance, second, j) in enumerate(best):
+        if j < 0 or second <= 4 * distance or reverse[j][0] != distance or reverse[j][1] <= 4 * distance:
+            continue
+        body, old = enemies[i], previous[j]
+        growth = 0.0
+        if isinstance(body, ContactEnemy) and isinstance(old, ContactEnemy):
+            assert body.contact_radius is not None and old.contact_radius is not None
+            change = (body.contact_radius - old.contact_radius) / elapsed
+            # Reject implausible replacements; never bank on continued shrinkage.
+            if abs(change) > 8.0:
+                continue
+            growth = max(0.0, change)
+        motion[i] = (body.x - old.x) / elapsed, (body.y - old.y) / elapsed, growth
+    return motion
+
+
+def _scan(snapshot: Observation, radius: float | None, horizon: int) -> float:
+    if radius is not None:
+        return radius
+    return SCAN_RADIUS + horizon * max(0.0, snapshot.movement.normal_speed - DEFAULT_MOVEMENT.normal_speed)
+
+
+def body_boxes(
+    snapshot: Observation, previous: Sequence[Rect] = (), elapsed: int = 0,
+    *, radius: float | None = None, horizon: int = 12,
+) -> tuple[Box, ...]:
+    """Keep the body scan separate for the policy's bullet-only fallback."""
+    x, y = snapshot.player.x, snapshot.player.y
+    scan = _scan(snapshot, radius, horizon)
+    near = []
+    motion = _body_motion(snapshot.enemies, previous, elapsed)
+    for i, enemy in enumerate(snapshot.enemies):
+        dx, dy, growth = motion.get(i, (0.0, 0.0, 0.0))
+        if isinstance(enemy, ContactEnemy):
+            r = enemy.contact_radius
+            if r is None:
+                continue
+            body = box(enemy.x, enemy.y, r, r, dx=dx, dy=dy, circular=True, growth=growth)
+        else:
+            body = box(enemy.x, enemy.y, enemy.width / 2.0, enemy.height / 2.0, dx=dx, dy=dy)
+        reach = scan
+        if radius is None:
+            reach += math.hypot(dx, dy) * horizon + growth * min(horizon, GROWTH_FRAMES)
+            reach += body[2] if body[6] else math.hypot(body[2], body[3])
+        if _reaches(x, y, body, reach):
+            near.append(body)
+    return tuple(near)
+
+
 def boxes_from(
     snapshot: Observation,
     *,
     lead: float = BULLET_LEAD,
-    radius: float = SCAN_RADIUS,
+    radius: float | None = None,
+    bodies: Sequence[Box] | None = None,
     limit: int | None = MAX_HAZARDS,
     include_lasers: bool = True,
     horizon: int = 12,
 ) -> tuple[Box, ...]:
     """Gather local collision hazards, prioritizing close approaches under load.
 
-    Bullets are extrapolated with their own velocity times `lead`, enemies are
-    treated as their own boxes (they can be flown into), and lasers are boxed by
-    `laser_box`. `radius` and `limit` thin out the bullets and the enemies: a
-    fast shots beyond that budget can still be missed. A
+    Bullets use their supplied velocities. Bodies can move or expand even
+    when their aim rectangles stay the same size. The default body scan
+    includes their projected extent; an explicit radius limits centres. A
     laser is exempt from both, because its box is long and thin - where its
     centre is says nothing about whether it covers the player. Callers
     testing oriented segments separately can omit the coarse envelopes.
     """
     x, y = snapshot.player.x, snapshot.player.y
+    scan_squared = _scan(snapshot, radius, horizon) ** 2
     near = []
     for bullet in snapshot.enemy_bullets:
+        if (bullet.x - x) ** 2 + (bullet.y - y) ** 2 > scan_squared:
+            continue
         near.append(
             box(
                 bullet.x,
@@ -315,14 +419,7 @@ def boxes_from(
                 circular=bullet.circular,
             )
         )
-    for enemy in snapshot.enemies:
-        if isinstance(enemy, ContactEnemy):
-            r = enemy.contact_radius
-            if r is not None:
-                near.append(box(enemy.x, enemy.y, r, r, circular=True))
-        else:
-            near.append(box(enemy.x, enemy.y, enemy.width / 2.0, enemy.height / 2.0))
-    near = [hazard for hazard in near if _reaches(x, y, hazard, radius)]
+    near.extend(body_boxes(snapshot, radius=radius, horizon=horizon) if bodies is None else bodies)
     if limit is not None and len(near) > limit:
         near.sort(key=lambda hazard: _priority(hazard, x, y, horizon))
         near = near[:limit]
@@ -406,7 +503,9 @@ def survival(
     for frame in range(1, horizon + 1):
         x = min(max(x + step_x, left), right)
         y = min(max(y + step_y, top), bottom)
-        for hazard_x, hazard_y, half_width, half_height, dx, dy, circular in boxes:
+        for hazard_x, hazard_y, half_width, half_height, dx, dy, circular, growth in boxes:
+            if growth:
+                half_width = half_height = half_width + growth * min(elapsed + frame, GROWTH_FRAMES)
             if (
                 abs(rx := x - (hazard_x + dx * frame)) <= half_width + margin
                 and abs(ry := y - (hazard_y + dy * frame)) <= half_height + margin
@@ -490,7 +589,7 @@ def attack_value(x: float, y: float, boxes: Sequence[Box]) -> float:
     is wider because the moves here are coarser than a BFS step.
     """
     worst = 0.0
-    for hazard_x, hazard_y, _, _, dx, dy, _ in boxes:
+    for hazard_x, hazard_y, _, _, dx, dy, _, _ in boxes:
         speed = math.hypot(dx, dy)
         if speed < _EPSILON:
             continue

@@ -15,7 +15,7 @@ import random
 from collections.abc import Callable, Sequence
 from typing import Protocol
 
-from auto_th import DEFAULT_MOVEMENT, Action, EnemyLaser, Observation, Point
+from auto_th import DEFAULT_MOVEMENT, Action, EnemyLaser, Observation, Point, Rect
 
 from . import dodging
 from .shooting import shoot_action
@@ -150,6 +150,8 @@ class EvasivePolicy:
         self._decisions = 0
         self._previous: tuple[EnemyLaser, ...] = ()
         self._pending: tuple[EnemyLaser, ...] = ()
+        self._bodies: tuple[Rect, ...] = ()
+        self._pending_bodies: tuple[Rect, ...] = ()
         self._elapsed = 0
 
     def decide(self, observation: Observation) -> Action:
@@ -180,23 +182,23 @@ class EvasivePolicy:
         self._forget_an_old_cooldown(snapshot)
         decision = self._decisions + 1
         self._pending = snapshot.enemy_lasers
+        self._pending_bodies = snapshot.enemies
         if snapshot.inventory.deathbomb_frames > 0 and snapshot.inventory.can_request_bomb:
             # A confirmed rescue window outranks both route search and the
             # estimated cooldown from an earlier, possibly missed, request.
             rescue = shoot_action(snapshot, decision) | Action.BOMB
             return rescue, (rescue,)
         target = dodging.ring_target(snapshot, self.horizon)
-        # Preserve the reference scan budget for incoming bullets when the
-        # player can travel farther. An explicit radius remains a hard limit.
-        radius = self.scan_radius
-        if radius is None:
-            extra_speed = max(0.0, snapshot.movement.normal_speed - DEFAULT_MOVEMENT.normal_speed)
-            radius = dodging.SCAN_RADIUS + extra_speed * self.horizon
+        radius = self.scan_radius if target is None else math.inf
+        bodies = dodging.body_boxes(
+            snapshot, self._bodies, self._elapsed, radius=radius, horizon=self.horizon,
+        )
         boxes = dodging.boxes_from(
             snapshot,
             lead=self.bullet_lead,
             # Ring forecasts can see fast bullets beyond the ordinary scan.
-            radius=radius if target is None else math.inf,
+            radius=radius,
+            bodies=bodies,
             limit=self.max_hazards if target is None else None,
             include_lasers=False,
             horizon=self.horizon,
@@ -209,27 +211,27 @@ class EvasivePolicy:
             # The nearest bullets can all belong to one arc. Keep every arc
             # within reach of either the player or the moving bullets.
             reach = snapshot.movement.normal_speed * self.horizon + self.margin
+            growth_frames = min(self.horizon, dodging.GROWTH_FRAMES)
             boxes = tuple(
                 box for box in boxes
-                if abs(box[0] - snapshot.player.x) <= reach + box[2] + abs(box[4]) * self.horizon
-                and abs(box[1] - snapshot.player.y) <= reach + box[3] + abs(box[5]) * self.horizon
+                if abs(box[0] - snapshot.player.x) <= (
+                    reach + box[2] + abs(box[4]) * self.horizon + box[7] * growth_frames
+                ) and abs(box[1] - snapshot.player.y) <= (
+                    reach + box[3] + abs(box[5]) * self.horizon + box[7] * growth_frames
+                )
             )
         frames, action, alternatives = self._escape(snapshot, boxes, self.margin, target, forecast)
         # Without a bomb available, a route that grazes the safety buffer is
         # preferable to being pinned against a wall. Never suppress a bomb
         # or relax a margin the caller already set tighter than this.
-        # Only thin the buffer for bullet-only walks. Enemies outside
-        # the scan radius are omitted by boxes_from; lasers never are.
+        # Only thin the buffer for bullet-only walks. Check the selected
+        # geometry rather than centre distance: bodies can reach into the scan.
         if (
             frames <= self.horizon
             and not snapshot.inventory.can_request_bomb
             and self.margin > 2.0
             and not any(beam.active for beam in snapshot.enemy_lasers)
-            and not any(
-                (enemy.x - snapshot.player.x) ** 2 + (enemy.y - snapshot.player.y) ** 2
-                <= radius ** 2 and dodging.can_collide(enemy)
-                for enemy in snapshot.enemies
-            )
+            and not any(body in boxes for body in bodies)
         ):
             tighter = self._escape(snapshot, boxes, 2.0, target, forecast)
             if tighter[0] > frames:
@@ -300,8 +302,8 @@ class EvasivePolicy:
             if survivors:
                 break
             later = tuple(
-                (hx + brake * dx, hy + brake * dy, w, h, dx, dy, circular)
-                for hx, hy, w, h, dx, dy, circular in boxes
+                (hx + brake * dx, hy + brake * dy, w, h, dx, dy, circular, growth)
+                for hx, hy, w, h, dx, dy, circular, growth in boxes
             )
             remaining = self.horizon - brake
             for (first_hit, _, focused, key), (_, vx, vy) in zip(ranked, self._moves):
@@ -334,6 +336,7 @@ class EvasivePolicy:
             raise ValueError("frames must not be negative")
         native = Action(action)
         self._previous, self._pending = self._pending, ()
+        self._bodies, self._pending_bodies = self._pending_bodies, ()
         self._elapsed = frames
         self._decisions += 1
         if native & Action.BOMB:
@@ -367,6 +370,7 @@ class EvasivePolicy:
         if snapshot.inventory.lives > self._lives:
             self._cooldown = 0
             self._previous = ()
+            self._bodies = ()
             self._elapsed = 0
         self._lives = snapshot.inventory.lives
 

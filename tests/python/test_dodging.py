@@ -34,6 +34,64 @@ class BoxesFromTests(unittest.TestCase):
         self.assertEqual(body, dodging.box(50, 400, 49, 49, circular=True))
         self.assertEqual(dodging.threat_value(0, 400, enemies[1:]), 0)
 
+    def test_moving_body_closes_on_player_before_centre_enters_scan(self) -> None:
+        enemy = ContactEnemy(160, 400, 24, 24, 130)
+        snapshot = make_snapshot(player=(0, 400), enemies=(enemy,))
+        previous = (replace(enemy, x=166),)
+        bodies = dodging.body_boxes(snapshot, previous, elapsed=2)
+        self.assertEqual(bodies, (dodging.box(160, 400, 130, 130, dx=-3, circular=True),))
+        self.assertEqual(dodging.survival(0, 400, 0, 0, bodies, horizon=12)[0], 10)
+        self.assertFalse(dodging.body_boxes(snapshot, previous, elapsed=2, radius=150))
+
+    def test_growth_affects_priority_hit_time_and_braking(self) -> None:
+        enemy = ContactEnemy(35, 400, 24, 24, 10)
+        previous = (replace(enemy, contact_radius=2),)
+        snapshot = make_snapshot(player=(0, 400), enemies=(enemy,), enemy_bullets=(make_bullet(12, 400),))
+        bodies = dodging.body_boxes(snapshot, previous, elapsed=2)
+        self.assertEqual(bodies, (dodging.box(35, 400, 10, 10, circular=True, growth=4),))
+        self.assertEqual(dodging.boxes_from(snapshot, bodies=bodies, limit=1), bodies)
+        self.assertEqual(dodging.survival(0, 400, 0, 0, bodies, horizon=12)[0], 7)
+        self.assertEqual(dodging.survival(0, 400, 0, 0, bodies, horizon=8, elapsed=4)[0], 3)
+        self.assertEqual(dodging.survival(-10, 400, 0, 0, bodies, horizon=12)[0], 13)
+
+    def test_moving_expanding_circle_keeps_growth_clock_after_braking(self) -> None:
+        body = ContactEnemy(40, 400, 24, 24, 10)
+        snapshot = make_snapshot(player=(0, 400), enemies=(body,))
+        previous = (replace(body, x=44, contact_radius=6),)
+        bodies = dodging.body_boxes(snapshot, previous, elapsed=2)
+        # At frame 8 the centre reaches x=24 and the radius reaches 26.
+        self.assertEqual(dodging.survival(0, 400, 0, 0, bodies, horizon=12)[0], 8)
+        # Braking advances the centre by four frames, not the starting radius.
+        later = (dodging.box(32, 400, 10, 10, dx=-2, circular=True, growth=2),)
+        self.assertEqual(dodging.survival(0, 400, 0, 0, later, horizon=8, elapsed=4)[0], 4)
+
+    def test_body_matching_ignores_order_and_does_not_extrapolate_shrinking(self) -> None:
+        a = ContactEnemy(0, 400, 24, 24, 10)
+        b = replace(a, x=10)
+        snapshot = make_snapshot(player=(0, 400), enemies=(a, b))
+        previous = (replace(b, x=12, contact_radius=14), replace(a, x=-2, contact_radius=6))
+        left, right = dodging.body_boxes(snapshot, previous, elapsed=2)
+        self.assertEqual(left[4:], (1, 0, True, 2))
+        self.assertEqual(right[4:], (-1, 0, True, 0))
+
+    def test_uncertain_matches_keep_current_geometry(self) -> None:
+        a = ContactEnemy(0, 400, 24, 24, 10)
+        b = replace(a, x=2)
+        for current, previous, elapsed in (
+            ((a,), (b,), 0), ((a,), (b,), 5), ((a,), (replace(b, x=50),), 1),
+            ((a,), (b, replace(b, x=-3)), 1),
+            ((a,), (b, replace(b, x=-2)), 1), ((a, replace(a, x=4)), (b,), 1),
+            ((a,), (replace(b, contact_radius=None),), 1), ((a,), (replace(b, contact_radius=80),), 1),
+        ):
+            snapshot = make_snapshot(player=(0, 400), enemies=current)
+            with self.subTest(current=current, previous=previous, elapsed=elapsed):
+                self.assertEqual(dodging.body_boxes(snapshot, previous, elapsed), dodging.body_boxes(snapshot))
+
+    def test_rectangle_uses_observed_translation(self) -> None:
+        snapshot = make_snapshot(player=(0, 400), enemies=(make_enemy(30, 400),))
+        bodies = dodging.body_boxes(snapshot, (make_enemy(33, 396),), elapsed=1)
+        self.assertEqual(bodies, (dodging.box(30, 400, 12, 12, dx=-3, dy=4),))
+
     def test_long_rectangle_does_not_displace_incoming_bullet(self) -> None:
         wall = replace(make_bullet(0, 360, dy=0), width=100, height=4)
         incoming = make_bullet(50, 400, dx=-5, dy=0)
