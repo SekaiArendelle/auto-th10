@@ -104,6 +104,25 @@ class Th11Tests(unittest.TestCase):
             EnemyLaser(x=-76.9, y=114.66, width=12, height=7.875, radian=0),
         ))
 
+    def test_timed_beam_schedule_uses_post_update_counter(self) -> None:
+        beams = self.session.snapshot.return_value[-1]
+        for phase, timer, start, end in ((3, 180, 1, 71), (4, 1, 0, 70), (2, 1, -20, 50), (2, 50, -69, 1)):
+            beams[:] = [(64, 224, 2, 8, 0, phase, 99, timer, 180, 20, 50, 8, 460, 56)]
+            frame = snapshot(self.session)
+            laser, = frame.view.enemy_lasers
+            plan = laser.schedule
+            self.assertEqual((plan.start, plan.end, plan.widening), (start, end, 20))
+            self.assertEqual((plan.track, plan.full_width, plan.growth, plan.max_length), (99, 64, 8, 460))
+            self.assertEqual(laser.active, phase != 3)
+            self.assertEqual(frame.raw.beams[0].target_width, 56)
+
+    def test_zero_widening_still_has_one_transition_frame(self) -> None:
+        beams = self.session.snapshot.return_value[-1]
+        for phase, timer, start in ((3, 180, 1), (4, 1, 0), (2, 1, -1)):
+            beams[:] = [(0, 224, 2, 460, 0, phase, 99, timer, 180, 0, 50, 8, 460, 16)]
+            plan = snapshot(self.session).view.enemy_lasers[0].schedule
+            self.assertEqual((plan.start, plan.end), (start, start + 51))
+
     def test_only_wide_timed_beams_change_width(self) -> None:
         self.session.snapshot.return_value[-1].extend([
             (0, 0, 56, 100, 0, None), (0, 0, 32, 100, 0, 2),

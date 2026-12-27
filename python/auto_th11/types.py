@@ -68,6 +68,14 @@ class Beam:
     length: float
     angle: float
     phase: int | None  # Moving beams have no timed phase.
+    track: int | None = None
+    timer: int = 0
+    warning: int = 0
+    widening: int = 0
+    active_frames: int = 0
+    growth: float = 0.0
+    max_length: float = 0.0
+    target_width: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,7 +2,7 @@ import math
 import unittest
 from dataclasses import replace
 
-from auto_th import ContactEnemy
+from auto_th import ContactEnemy, LaserSchedule
 from auto_th10 import Action, Point
 from auto_th10.types import TH10_MOVEMENT
 from fakes import make_bullet, make_enemy, make_laser, make_snapshot
@@ -162,6 +162,40 @@ class BoxesFromTests(unittest.TestCase):
 
 
 class LaserPathTests(unittest.TestCase):
+    def test_future_activation_widening_and_expiry_include_elapsed(self) -> None:
+        plan = LaserSchedule(5, 3, 9, 4, 16, 8, 40)
+        warning = replace(make_laser(0, 400, size=2), active=False, schedule=plan)
+        snapshot = make_snapshot(player=(20, 400), enemy_lasers=(warning,))
+        self.assertFalse(dodging.laser_paths(snapshot, (), 0, 2, 0))
+        beams = dodging.laser_paths(snapshot, (), 0, 10, 0)
+        for y, elapsed, expected in ((400, 0, 3), (403, 2, 4), (404, 7, 1), (400, 8, 3)):
+            hit, _, _ = dodging.survival(
+                20, y, 0, 0, (), horizon=10 - elapsed, margin=0, beams=beams,
+                elapsed=elapsed, movement=TH10_MOVEMENT,
+            )
+            self.assertEqual(hit, expected)
+        self.assertFalse(dodging.beam_hit(beams, 41, 400, 7, 0))
+
+    def test_rotation_crosses_angle_wrap_and_rejects_recycled_track(self) -> None:
+        plan = LaserSchedule(7, -2, 20, 0, 4, 0, 180)
+        laser = replace(make_laser(0, 300, size=4, radian=-math.pi), height=180, schedule=plan)
+        prior = replace(laser, radian=math.pi - 0.2, schedule=replace(plan, start=0, end=22))
+        y = 300 - 160 * math.sin(0.1)
+        snapshot = make_snapshot(player=(-160 * math.cos(0.1), y), enemy_lasers=(laser,))
+        beams = dodging.laser_paths(snapshot, (prior,), 2, 1, 0)
+        self.assertTrue(dodging.beam_hit(beams, snapshot.player.x, y, 1, 0))
+        stale = replace(prior, schedule=plan)
+        self.assertFalse(dodging.laser_paths(snapshot, (stale,), 2, 1, 0))
+
+    def test_scheduled_origin_can_move_sideways(self) -> None:
+        plan = LaserSchedule(7, -1, 10, 0, 4, 0, 50)
+        laser = replace(make_laser(0, 300, size=4), height=50, schedule=plan)
+        prior = replace(laser, y=298, schedule=replace(plan, start=0, end=11))
+        snapshot = make_snapshot(player=(20, 306), enemy_lasers=(laser,))
+        beams = dodging.laser_paths(snapshot, (prior,), 1, 3, 0)
+        self.assertTrue(dodging.beam_hit(beams, 20, 306, 3, 0))
+        self.assertFalse(dodging.beam_hit(beams, 20, 306, 2, 0))
+
     def test_diagonal_beam_does_not_fill_its_envelope(self) -> None:
         laser = make_laser(0.0, 300.0, size=80.0, radian=math.pi / 4)
         snapshot = make_snapshot(player=(50.0, 300.0), enemy_lasers=(laser,))

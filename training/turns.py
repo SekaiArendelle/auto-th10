@@ -197,14 +197,7 @@ def turn_survivors(
                         stack.pop()
                     break
             else:
-                for bx, by, ux, uy, length, width, speed in beams:
-                    rx, ry = x - bx, y - by
-                    if (
-                        abs(rx * uy - ry * ux) <= width + margin
-                        and -margin <= rx * ux + ry * uy - speed * frame <= length + margin
-                    ):
-                        break
-                else:
+                if not beams or not dodging.beam_hit(beams, x, y, frame, margin):
                     if frame == horizon:
                         survivors.append(key)
                         break
