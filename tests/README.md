@@ -28,7 +28,7 @@ imports rebuild the release extension after C changes, not the debug CLI.
 
 The `dev` preset enables `AUTO_TH10_BUILD_PYTHON`, `AUTO_TH10_BUILD_TOOLS` and
 `AUTO_TH10_BUILD_TESTS` by default. To isolate both C libraries without the bindings
-or CLI, use a separate directory so the reduced configuration cannot affect `ctl`:
+or CLI, use a separate directory so the reduced configuration cannot affect `ctl10`:
 
 ```powershell
 pixi run cmake --preset dev -B build/core-only --fresh -DAUTO_TH10_BUILD_PYTHON=OFF -DAUTO_TH10_BUILD_TOOLS=OFF

@@ -198,7 +198,7 @@ pixi run --locked analyze
 ### Live game verification
 
 Read [docs/game-ui.md](./docs/game-ui.md) before driving the UI. Build with `pixi run build`, then use
-`pixi run ctl snapshot` to inspect a legally obtained running game. CLI commands and input-backend details are in
+`pixi run ctl10 snapshot` to inspect a legally obtained running game. CLI commands and input-backend details are in
 [README.md — Manual Testing](./README.md#manual-testing).
 
 `th10ctl hold` defaults to the background-input bridge, which `Th10Env` also enables. The bridge verifies the

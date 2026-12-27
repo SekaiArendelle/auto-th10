@@ -62,7 +62,7 @@ pixi run build-release
 `th10ctl` is a small command line driver that talks to a running game through
 the same C API, without going through the Python extension. It is built by
 default (`-DAUTO_TH10_BUILD_TOOLS=OFF` skips it). Run `pixi run build` first;
-`pixi run ctl ...` is a shortcut for `build/dev/th10ctl.exe ...`.
+`pixi run ctl10 ...` is a shortcut for `build/dev/th10ctl.exe ...`.
 
 Read [docs/game-ui.md](./docs/game-ui.md) before driving menus or endings.
 One-shot commands attach, act, and detach:
