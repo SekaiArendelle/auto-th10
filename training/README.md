@@ -196,6 +196,16 @@ This is a preference for wider targets, not an estimate of their health. The nea
 quadratically to zero at the edge of the proximity range. Neither preference
 can override the survival check.
 
+The player model compares observed displacement with the **committed** input,
+not the teacher's recommendation. Consistent residuals on an unclipped axis
+estimate local drift. Two matches are needed; the estimate smooths new evidence
+and drops on reversal or disappearance. Only single-frame transitions qualify:
+elapsed frames can include time before the input took effect. Life changes,
+observed invulnerability, rescue windows and missing input break the history. Drift
+changes walk endpoints, including after braking, and hazard reach and ranking;
+it never rewrites the selected keys. This is a local approximation, not a
+model of the source of a force or of reversed controls.
+
 Contact geometry is independent of the shot target: a small target can carry
 an expanding circle. The policy estimates body motion from mutually unambiguous
 matches over one to four game frames. It extrapolates positive radius changes

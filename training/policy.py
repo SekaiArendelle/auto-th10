@@ -18,6 +18,7 @@ from typing import Protocol
 from auto_th import DEFAULT_MOVEMENT, Action, EnemyLaser, Observation, Point, Rect
 
 from . import dodging
+from .motion import STILL, MotionObserver
 from .shooting import shoot_action
 
 
@@ -147,6 +148,8 @@ class EvasivePolicy:
         """Forget decision state before starting an independent trajectory."""
         self._cooldown = 0
         self._lives = 0
+        self._observer = MotionObserver()
+        self._drift = STILL
         self._decisions = 0
         self._previous: tuple[EnemyLaser, ...] = ()
         self._pending: tuple[EnemyLaser, ...] = ()
@@ -183,6 +186,7 @@ class EvasivePolicy:
         decision = self._decisions + 1
         self._pending = snapshot.enemy_lasers
         self._pending_bodies = snapshot.enemies
+        self._drift = self._observer.preview(snapshot, self._elapsed)
         if snapshot.inventory.deathbomb_frames > 0 and snapshot.inventory.can_request_bomb:
             # A confirmed rescue window outranks both route search and the
             # estimated cooldown from an earlier, possibly missed, request.
@@ -192,6 +196,7 @@ class EvasivePolicy:
         radius = self.scan_radius if target is None else math.inf
         bodies = dodging.body_boxes(
             snapshot, self._bodies, self._elapsed, radius=radius, horizon=self.horizon,
+            drift=self._drift,
         )
         boxes = dodging.boxes_from(
             snapshot,
@@ -199,18 +204,21 @@ class EvasivePolicy:
             # Ring forecasts can see fast bullets beyond the ordinary scan.
             radius=radius,
             bodies=bodies,
+            drift=self._drift,
             limit=self.max_hazards if target is None else None,
             include_lasers=False,
             horizon=self.horizon,
         )
         forecast = ()
         if target is not None:
+            speed = math.hypot(self._drift.x, self._drift.y)
             forecast = dodging.ring_forecast(
                 snapshot.player, boxes, self.horizon, self.margin, movement=snapshot.movement,
+                drift_speed=speed,
             )
             # The nearest bullets can all belong to one arc. Keep every arc
             # within reach of either the player or the moving bullets.
-            reach = snapshot.movement.normal_speed * self.horizon + self.margin
+            reach = (snapshot.movement.normal_speed + speed) * self.horizon + self.margin
             growth_frames = min(self.horizon, dodging.GROWTH_FRAMES)
             boxes = tuple(
                 box for box in boxes
@@ -258,7 +266,10 @@ class EvasivePolicy:
         x, y = snapshot.player.x, snapshot.player.y
         beams = ()
         if snapshot.enemy_lasers:
-            beams = dodging.laser_paths(snapshot, self._previous, self._elapsed, self.horizon, margin)
+            beams = dodging.laser_paths(
+                snapshot, self._previous, self._elapsed, self.horizon, margin,
+                drift_speed=math.hypot(self._drift.x, self._drift.y),
+            )
 
         lanes = dodging.aim_lanes(snapshot, self.horizon) if target is None else ()
 
@@ -268,8 +279,12 @@ class EvasivePolicy:
                 return dodging.ring_clearance(end_x, end_y, forecast) - distance
             return self._value(end_x, end_y, snapshot, boxes, lanes)
 
+        moves = self._moves
+        drift = self._drift
+        if drift != STILL:
+            moves = tuple((key, vx + drift.x, vy + drift.y) for key, vx, vy in moves)
         ranked = []
-        for action, step_x, step_y in self._moves:
+        for action, step_x, step_y in moves:
             frames, end_x, end_y = dodging.survival(
                 x,
                 y,
@@ -306,19 +321,20 @@ class EvasivePolicy:
                 for hx, hy, w, h, dx, dy, circular, growth in boxes
             )
             remaining = self.horizon - brake
-            for (first_hit, _, focused, key), (_, vx, vy) in zip(ranked, self._moves):
+            for (first_hit, _, focused, key), (_, vx, vy) in zip(ranked, moves):
                 if first_hit <= brake:
                     continue
                 _, stop_x, stop_y = dodging.survival(
                     x, y, vx, vy, (), horizon=brake, movement=snapshot.movement,
                 )
-                hit, _, _ = dodging.survival(
-                    stop_x, stop_y, 0.0, 0.0, later,
+                # Releasing the keys stops input, not environmental drift.
+                hit, end_x, end_y = dodging.survival(
+                    stop_x, stop_y, drift.x, drift.y, later,
                     horizon=remaining, margin=margin, beams=beams, elapsed=brake,
                     movement=snapshot.movement,
                 )
                 if hit > remaining:
-                    value = score(stop_x, stop_y)
+                    value = score(end_x, end_y)
                     survivors.append((self.horizon + 1, value, focused, key))
         if survivors:
             frames, _, _, action = max(survivors, key=lambda move: (move[1], move[2]))
@@ -335,6 +351,7 @@ class EvasivePolicy:
         if frames < 0:
             raise ValueError("frames must not be negative")
         native = Action(action)
+        self._observer.commit(native)
         self._previous, self._pending = self._pending, ()
         self._bodies, self._pending_bodies = self._pending_bodies, ()
         self._elapsed = frames
@@ -353,6 +370,9 @@ class EvasivePolicy:
             raise TypeError("frames must be an integer")
         if frames < 0:
             raise ValueError("frames must not be negative")
+        if frames:
+            # No committed input covers the additional interval.
+            self._observer = MotionObserver()
         self._elapsed += frames
         self._cooldown = max(0, self._cooldown - frames)
 

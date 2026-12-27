@@ -234,7 +234,8 @@ def ring_target(snapshot: Observation, horizon: int) -> Point | None:
 
 
 def ring_forecast(
-    player: Point, boxes: Sequence[Box], horizon: int, margin: float, *, movement: Movement = DEFAULT_MOVEMENT
+    player: Point, boxes: Sequence[Box], horizon: int, margin: float, *,
+    movement: Movement = DEFAULT_MOVEMENT, drift_speed: float = 0.0,
 ) -> tuple[Box, ...]:
     """Sample the next wave beyond the hard collision horizon for scoring only.
 
@@ -243,7 +244,7 @@ def ring_forecast(
     padding it by the distance a focused player can move in one walk.
     """
     buffer = movement.focus_speed * horizon + margin
-    reach = movement.normal_speed * horizon
+    reach = (movement.normal_speed + drift_speed) * horizon
     samples = []
     for frame in (horizon + 6, horizon + 12, horizon + 18):
         for x, y, w, h, dx, dy, circular, growth in boxes:
@@ -276,11 +277,25 @@ def can_collide(enemy: Rect) -> bool:
     return not isinstance(enemy, ContactEnemy) or enemy.contact_radius is not None
 
 
-def _priority(hazard: Box, x: float, y: float, horizon: int) -> tuple[float, float]:
+def _priority(
+    hazard: Box, x: float, y: float, horizon: int, drift: Point, clipped: Sequence[tuple[float, float]],
+) -> tuple[float, float]:
     # Under crowding, a distant incoming shot can be more urgent than a
-    # closer receding one. Rank by clearance to a stationary player; the
+    # closer receding one. Rank by clearance with no directional input; the
     # actual walk below still tests each candidate at discrete frames.
     hx, hy, w, h, dx, dy, circular, growth = hazard
+    if clipped:
+        best = (math.inf, 0)
+        for t, (px, py) in enumerate(clipped):
+            rx, ry = hx + dx * t - px, hy + dy * t - py
+            if circular:
+                clearance = math.hypot(rx, ry) - w - growth * min(t, GROWTH_FRAMES)
+            else:
+                clearance = max(abs(rx) - w, abs(ry) - h)
+            best = min(best, (clearance, t))
+        return best
+    dx -= drift.x
+    dy -= drift.y
     rx, ry = hx - x, hy - y
     if growth:
         return min(
@@ -350,19 +365,20 @@ def _body_motion(
     return motion
 
 
-def _scan(snapshot: Observation, radius: float | None, horizon: int) -> float:
+def _scan(snapshot: Observation, radius: float | None, horizon: int, drift: Point) -> float:
     if radius is not None:
         return radius
-    return SCAN_RADIUS + horizon * max(0.0, snapshot.movement.normal_speed - DEFAULT_MOVEMENT.normal_speed)
+    extra = max(0.0, snapshot.movement.normal_speed - DEFAULT_MOVEMENT.normal_speed)
+    return SCAN_RADIUS + horizon * (extra + math.hypot(drift.x, drift.y))
 
 
 def body_boxes(
     snapshot: Observation, previous: Sequence[Rect] = (), elapsed: int = 0,
-    *, radius: float | None = None, horizon: int = 12,
+    *, radius: float | None = None, horizon: int = 12, drift: Point = Point(0, 0),
 ) -> tuple[Box, ...]:
     """Keep the body scan separate for the policy's bullet-only fallback."""
     x, y = snapshot.player.x, snapshot.player.y
-    scan = _scan(snapshot, radius, horizon)
+    scan = _scan(snapshot, radius, horizon, drift)
     near = []
     motion = _body_motion(snapshot.enemies, previous, elapsed)
     for i, enemy in enumerate(snapshot.enemies):
@@ -389,6 +405,7 @@ def boxes_from(
     lead: float = BULLET_LEAD,
     radius: float | None = None,
     bodies: Sequence[Box] | None = None,
+    drift: Point = Point(0, 0),
     limit: int | None = MAX_HAZARDS,
     include_lasers: bool = True,
     horizon: int = 12,
@@ -403,7 +420,7 @@ def boxes_from(
     testing oriented segments separately can omit the coarse envelopes.
     """
     x, y = snapshot.player.x, snapshot.player.y
-    scan_squared = _scan(snapshot, radius, horizon) ** 2
+    scan_squared = _scan(snapshot, radius, horizon, drift) ** 2
     near = []
     for bullet in snapshot.enemy_bullets:
         if (bullet.x - x) ** 2 + (bullet.y - y) ** 2 > scan_squared:
@@ -419,9 +436,23 @@ def boxes_from(
                 circular=bullet.circular,
             )
         )
-    near.extend(body_boxes(snapshot, radius=radius, horizon=horizon) if bodies is None else bodies)
+    if bodies is None:
+        bodies = body_boxes(snapshot, radius=radius, horizon=horizon, drift=drift)
+    near.extend(bodies)
     if limit is not None and len(near) > limit:
-        near.sort(key=lambda hazard: _priority(hazard, x, y, horizon))
+        # Relative velocity alone predicts a player drifting through walls.
+        # Share the clamped no-input path only when a wall interrupts it.
+        m = snapshot.movement
+        clipped = ()
+        if (drift.x or drift.y) and (
+            abs(x + drift.x * horizon) > m.x_limit or not m.top <= y + drift.y * horizon <= m.bottom
+        ):
+            clipped = tuple(
+                (min(m.x_limit, max(-m.x_limit, x + drift.x * t)),
+                 min(m.bottom, max(m.top, y + drift.y * t)))
+                for t in range(horizon + 1)
+            )
+        near.sort(key=lambda hazard: _priority(hazard, x, y, horizon, drift, clipped))
         near = near[:limit]
     if include_lasers:
         near.extend(laser_box(laser) for laser in snapshot.enemy_lasers if laser.active)
@@ -433,14 +464,15 @@ Beam = tuple[float, float, float, float, float, float, float]
 
 
 def laser_paths(
-    snapshot: Observation, previous: Sequence[EnemyLaser], elapsed: int, horizon: int, margin: float
+    snapshot: Observation, previous: Sequence[EnemyLaser], elapsed: int, horizon: int, margin: float,
+    *, drift_speed: float = 0.0,
 ) -> tuple[Beam, ...]:
     """Track unambiguous translating segments; rotating or new beams stay static."""
     old = {laser.radian: laser for laser in previous if laser.active}
     prior_counts = Counter(laser.radian for laser in previous if laser.active)
     counts = Counter(laser.radian for laser in snapshot.enemy_lasers if laser.active)
     paths = []
-    reach = snapshot.movement.normal_speed * horizon + margin
+    reach = (snapshot.movement.normal_speed + drift_speed) * horizon + margin
     for laser in snapshot.enemy_lasers:
         if not laser.active:
             continue
