@@ -1,9 +1,12 @@
+from dataclasses import replace
 import math
+import pickle
 import unittest
 from unittest.mock import Mock, call, patch
 
 from auto_th import Action, ContactEnemy, EnemyBullet, EnemyLaser, PickupEffect, Rect
-from auto_th11 import Th11Env, snapshot
+from auto_th11 import Bullet, Th11Env, snapshot
+from auto_th11.projection import project
 
 
 class Th11Tests(unittest.TestCase):
@@ -48,6 +51,33 @@ class Th11Tests(unittest.TestCase):
         ))
         self.assertEqual(view.enemy_bullets[1], EnemyBullet(1, 2, 28, 28, 0, 3, circular=True))
         self.assertFalse(view.enemy_lasers[0].active)
+
+    def test_policy_defers_raw_bullets_without_losing_sample(self) -> None:
+        rows = self.session.snapshot.return_value[-3]
+        rows.append((-2.5, 3.5, 6, 6, -1, 0, True, 0x12))
+        expected = tuple(Bullet(*row) for row in rows)
+        with patch("auto_th11.session.Bullet", wraps=Bullet) as build:
+            frame = snapshot(self.session)
+            rows.clear()
+            view = frame.to_observation()
+            self.assertEqual(view.enemy_bullets, (
+                EnemyBullet(3, 4, 4, 4, 1, 2, False), EnemyBullet(-2.5, 3.5, 6, 6, -1, 0, True),
+            ))
+            build.assert_not_called()
+            raw = frame.raw
+            self.assertIs(frame.raw, raw)
+            self.assertEqual(build.call_count, len(expected))
+        self.assertEqual(raw.bullets, expected)
+        self.assertEqual(project(raw, 1), view)
+        self.session.snapshot.assert_called_once_with()
+
+    def test_pending_raw_survives_frame_copy_and_pickle(self) -> None:
+        for copy in (replace, lambda f: pickle.loads(pickle.dumps(f))):
+            frame = snapshot(self.session)
+            other = copy(frame)
+            self.assertEqual(other.raw.bullets, (Bullet(3, 4, 4, 4, 1, 2, False, 2),))
+            self.assertEqual(other.raw, frame.raw)
+            self.assertIsNone(replace(frame, raw=None).raw)
 
     def test_bomb_gate_and_rescue_timer(self) -> None:
         raw = self.session.snapshot.return_value

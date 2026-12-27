@@ -56,6 +56,10 @@ def _laser(beam: Beam) -> EnemyLaser:
 
 
 def project(raw: Snapshot, lives: int) -> Observation:
+    return _project(raw, lives, None)
+
+
+def _project(raw: Snapshot, lives: int, bullets: tuple[EnemyBullet, ...] | None) -> Observation:
     power, maximum, unit = raw.power, raw.max_power, raw.power_unit
     if not (0 < unit <= maximum and 0 <= power <= maximum and raw.speed > 0 and raw.focus_speed > 0):
         raise RuntimeError("Invalid TH11 player state")
@@ -71,7 +75,9 @@ def project(raw: Snapshot, lives: int) -> Observation:
         ),
         score=raw.score * 10,
         enemies=tuple(_enemy(target) for target in raw.targets),
-        enemy_bullets=tuple(EnemyBullet(b.x, b.y, b.width, b.height, b.dx, b.dy, b.circular) for b in raw.bullets),
+        enemy_bullets=bullets if bullets is not None else tuple(
+            EnemyBullet(b.x, b.y, b.width, b.height, b.dx, b.dy, b.circular) for b in raw.bullets
+        ),
         enemy_lasers=tuple(_laser(beam) for beam in raw.beams),
         pickups=tuple(Pickup(i.x, i.y, _EFFECTS.get(i.kind, PickupEffect.NONE)) for i in raw.items),
         movement=Movement(raw.speed / 128, raw.focus_speed / 128, 184, 32, 432),

@@ -1,11 +1,17 @@
 """Read a consistent TH11 frame from a native session."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from auto_th import Observation
+from auto_th import EnemyBullet, Observation
 from . import _native
-from .projection import project
+from .projection import _project, project
 from .types import Beam, Bullet, Defense, Item, Snapshot, Status, Target
+
+
+@dataclass(frozen=True, slots=True)
+class _Pending:
+    base: Snapshot
+    rows: tuple[tuple[float, float, float, float, float, float, bool, int], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,6 +20,15 @@ class Frame:
     view: Observation
     stage: int
     raw: Snapshot | None = field(default=None, repr=False, compare=False)
+
+    def __getattribute__(self, name: str) -> object:
+        value = object.__getattribute__(self, name)
+        # Keep raw a normal dataclass field for construction, replace and pickle.
+        # Only recorders need the second set of per-bullet objects.
+        if name == "raw" and isinstance(value, _Pending):
+            value = replace(value.base, bullets=tuple(Bullet(*row) for row in value.rows))
+            object.__setattr__(self, "raw", value)
+        return value
 
     @property
     def score(self) -> int:
@@ -62,11 +77,17 @@ def _sample(session: _native.Session) -> tuple[Status, Frame]:
     raw = Snapshot(
         score, power, maximum, unit, x, y, speed, focus, Defense(*defense),
         tuple(Target(*row) for row in targets),
-        tuple(Bullet(*row) for row in bullets),
+        (),
         tuple(Item(*row) for row in items),
         tuple(Beam(*row) for row in beams),
     )
-    return before, Frame(before.clock, project(raw, before.lives), before.stage, raw)
+    if not bullets:
+        return before, Frame(before.clock, project(raw, before.lives), before.stage, raw)
+    rows = tuple(bullets)
+    projected = tuple(EnemyBullet(x, y, w, h, dx, dy, circle) for x, y, w, h, dx, dy, circle, _ in rows)
+    frame = Frame(before.clock, _project(raw, before.lives, projected), before.stage)
+    object.__setattr__(frame, "raw", _Pending(raw, rows))
+    return before, frame
 
 
 def snapshot(session: _native.Session) -> Frame:
