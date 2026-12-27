@@ -260,8 +260,10 @@ deliberately narrow for the same reason: a band wide enough to see the whole sta
 starts moving the player around the whole stage.
 
 Live Easy snapshots support one velocity step per frame for most bullets.
-Movement clamps to the measured Reimu A limits (x ±184, y 32–432), not the
-reference scoring map. The scripted policy tests oriented laser segments instead
+Each game supplies speeds and bounds through `Observation.movement`. Pass that
+value explicitly to `moves`, `survival` and `ring_forecast`. For TH10, movement
+clamps to the measured Reimu A limits (x ±184, y 32–432), not the reference
+scoring map. The scripted policy tests oriented laser segments instead
 of their axis-aligned envelopes. It estimates axial speed from successive
 observations with unique, unchanged angles and matching sizes, accounting for
 elapsed frames. Two Extra volleys moved about six pixels per frame. Unmatched
@@ -278,18 +280,20 @@ clock; it measures neither end-to-end frame time nor survival.
 
 ## Running the agent
 
-These entry points require a [verified TH10 executable](../README.md#manual-testing)
-already running in a live stage entered by hand. They use the background-input bridge:
+All four entry points require `--game`. Scripted play accepts `th10` or `th11`;
+collection, training and model evaluation currently accept only `th10`.
+
+For TH10, start a [verified executable](../README.md#manual-testing) and enter
+a stage by hand. These commands use the background-input bridge:
 
 ```powershell
 pixi run play --game th10 --episodes 3 --policy evasive
 pixi run python -m training.collect --game th10 --out runs/first.jsonl
-pixi run python -m training.train
-pixi run python -m training.evaluate_model --checkpoint runs/policy/latest.pt
+pixi run python -m training.train --game th10
+pixi run python -m training.evaluate_model --game th10 --checkpoint runs/policy/latest.pt
 ```
 
-Scripted play defaults to TH10. Collection, training and model evaluation remain
-TH10-only. For experimental TH11 scripted play use the original windowed 1.00a
+For experimental TH11 scripted play use the original windowed 1.00a
 `th11.exe` (not a localized executable), with keyboard polling, not DirectInput.
 Enter a stage manually, pause with **Return to Game** selected and leave the
 window unminimized. Run one command at a time:
@@ -331,8 +335,8 @@ post-hit rescue window takes priority over the policy's estimated cooldown.
 Use a short smoke run before a longer training session, with an unused checkpoint directory:
 
 ```powershell
-pixi run python -m training.train --dagger-iterations 2 --ppo-iterations 2 --horizon 256 --updates 4 --batch-size 128 --ppo-epochs 2 --ppo-batch-size 128 --checkpoint-dir runs/smoke
-pixi run python -m training.evaluate_model --checkpoint runs/smoke/latest.pt --max-steps 2000
+pixi run python -m training.train --game th10 --dagger-iterations 2 --ppo-iterations 2 --horizon 256 --updates 4 --batch-size 128 --ppo-epochs 2 --ppo-batch-size 128 --checkpoint-dir runs/smoke
+pixi run python -m training.evaluate_model --game th10 --checkpoint runs/smoke/latest.pt --max-steps 2000
 ```
 
 Training writes a separate timestamped TensorBoard run below
@@ -396,7 +400,7 @@ that menu only from `Return to Game`.
   feature size and weight shapes agree, and returns the optimizer state without
   executing arbitrary checkpoint code. Current checkpoints also carry the
   DAgger aggregate, phase counters, beta, hyperparameters and Python/DAgger/Torch
-  random states needed by `training.train --resume`.
+  random states needed by `training.train --game th10 --resume`.
 - `training/rl/imitation.py` - hard cross-entropy for the teacher's preferred
   movement, a weaker safe-set probability loss, and weighted bomb cross-entropy. DAgger uses natural
   sampling by default with only a modest positive bomb weight, and reports
@@ -437,7 +441,7 @@ that menu only from `Return to Game`.
   states so the report can include movement agreement and bomb precision/recall
   beside score, survival frames and bomb count.
 
-`evaluate_model --max-steps` is a bounded single-episode diagnostic. It cannot be
+`evaluate_model --game th10 --max-steps` is a bounded single-episode diagnostic. It cannot be
 combined with multiple episodes: reaching that artificial limit releases input
 but does not end the physical run, so resetting model and teacher history there
 would mislabel a continuation as a fresh game.
@@ -504,7 +508,7 @@ in [rl/checkpoint.py](./rl/checkpoint.py).
 Resume an interrupted run from its latest checkpoint with:
 
 ```powershell
-pixi run python -m training.train --resume --checkpoint-dir runs/policy
+pixi run python -m training.train --game th10 --resume --checkpoint-dir runs/policy
 ```
 
 The checkpoint directory also receives an immutable snapshot every 25 global
@@ -513,7 +517,7 @@ branch from one without colliding with the original run's immutable files, give
 `--resume` that checkpoint's path and select a fresh destination directory:
 
 ```powershell
-pixi run python -m training.train --resume runs/policy/iteration-00000125-dagger-00000100-ppo-00000025.pt --checkpoint-dir runs/policy-retry
+pixi run python -m training.train --game th10 --resume runs/policy/iteration-00000125-dagger-00000100-ppo-00000025.pt --checkpoint-dir runs/policy-retry
 ```
 
 The saved training hyperparameters are restored, while

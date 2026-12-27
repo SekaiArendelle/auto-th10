@@ -4,7 +4,7 @@ import math
 import statistics
 import time
 
-from auto_th import DEFAULT_MOVEMENT, EnemyBullet, Inventory, Observation, Point, Rect
+from auto_th import EnemyBullet, Inventory, Movement, Observation, Point, Rect
 from training import dodging
 from training.policy import EvasivePolicy
 
@@ -23,7 +23,7 @@ def scene(*, translating: bool) -> Observation:
     return Observation(
         player=Point(0, 396), score=0, inventory=Inventory(2, 3.0, 5.0, 3),
         enemies=(Rect(0, 224, 32, 32),), enemy_bullets=tuple(bullets),
-        enemy_lasers=(), pickups=(), movement=DEFAULT_MOVEMENT,
+        enemy_lasers=(), pickups=(), movement=Movement(4.5, 2.0, 184, 32, 432),
     )
 
 

@@ -15,12 +15,25 @@ from training.loop import EpisodeResult, Step
 
 class EvaluateTests(unittest.TestCase):
     def test_the_documented_defaults_are_the_real_ones(self) -> None:
-        args = evaluate.build_parser().parse_args([])
+        args = evaluate.build_parser().parse_args(["--game", "th11"])
 
-        self.assertEqual(args.game, "th10")
+        self.assertEqual(args.game, "th11")
         self.assertEqual(args.policy, "evasive")
         self.assertEqual(args.episodes, 1)
         self.assertIsNone(args.max_steps)
+
+    def test_game_is_required_before_play_or_recording(self) -> None:
+        for command in (evaluate, collect):
+            with (
+                self.subTest(command=command.__name__),
+                mock.patch.object(games, "make_environment") as open_env,
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+                self.assertRaises(SystemExit) as error,
+            ):
+                command.main([])
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn("--game", stderr.getvalue())
+            open_env.assert_not_called()
 
     def test_explicit_th10_runs_with_the_selected_environment(self) -> None:
         with (
@@ -92,7 +105,7 @@ class EvaluateTests(unittest.TestCase):
             ),
             self.assertRaisesRegex(NotInStage, "lost stage"),
         ):
-            evaluate.main([])
+            evaluate.main(["--game", "th10"])
 
         env.__exit__.assert_called_once()
 
@@ -159,7 +172,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(snapshot["resources"], [{"x": 9.0, "y": 10.0, "kind": 999}])
 
     def test_rows_land_under_runs_by_default(self) -> None:
-        args = collect.build_parser().parse_args([])
+        args = collect.build_parser().parse_args(["--game", "th10"])
 
         self.assertIsNone(args.out)
         self.assertEqual(collect.DEFAULT_DIRECTORY.name, "runs")

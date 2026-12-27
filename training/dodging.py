@@ -19,7 +19,6 @@ from collections import Counter
 from collections.abc import Sequence
 
 from auto_th import (
-    DEFAULT_MOVEMENT,
     Action,
     EnemyBullet,
     ContactEnemy,
@@ -39,21 +38,8 @@ travel per frame in x and y, circle flag and radial growth per frame."""
 # Limit extrapolation of a short burst rather than projecting it indefinitely.
 GROWTH_FRAMES = 8
 
-# Default movement aliases retained for RL callers.
-FOCUS_SPEED = DEFAULT_MOVEMENT.focus_speed
-NORMAL_SPEED = DEFAULT_MOVEMENT.normal_speed
-"""The player's speed per frame with and without the focus key held
-(GameManager.cpp's `playerSpeed[2] = {4.5, 2.0}`, in playfield pixels)."""
-
 HALF_WIDTH = 200.0
 """Reference map scale for position scoring, not the movement boundary."""
-
-PLAYER_X_LIMIT = DEFAULT_MOVEMENT.x_limit
-PLAYER_TOP = DEFAULT_MOVEMENT.top
-PLAYER_BOTTOM = DEFAULT_MOVEMENT.bottom
-"""Reimu A, TH10 1.00a Easy: held each direction until successive live
-snapshots stopped moving on that axis. Predicting travel past these edges
-can make a stationary player look like they escaped a bullet."""
 
 COLLISION_MARGIN = 4.5
 """How far outside its own box the player still counts as hit (GameManager.cpp's
@@ -235,7 +221,7 @@ def ring_target(snapshot: Observation, horizon: int) -> Point | None:
 
 def ring_forecast(
     player: Point, boxes: Sequence[Box], horizon: int, margin: float, *,
-    movement: Movement = DEFAULT_MOVEMENT, drift_speed: float = 0.0,
+    movement: Movement, drift_speed: float = 0.0,
 ) -> tuple[Box, ...]:
     """Sample the next wave beyond the hard collision horizon for scoring only.
 
@@ -368,7 +354,8 @@ def _body_motion(
 def _scan(snapshot: Observation, radius: float | None, horizon: int, drift: Point) -> float:
     if radius is not None:
         return radius
-    extra = max(0.0, snapshot.movement.normal_speed - DEFAULT_MOVEMENT.normal_speed)
+    # The base scan already covers travel at 4.5 px/frame. Expand only for faster walks.
+    extra = max(0.0, snapshot.movement.normal_speed - 4.5)
     return SCAN_RADIUS + horizon * (extra + math.hypot(drift.x, drift.y))
 
 
@@ -509,7 +496,7 @@ def survival(
     margin: float = COLLISION_MARGIN,
     beams: Sequence[Beam] = (),
     elapsed: int = 0,
-    movement: Movement = DEFAULT_MOVEMENT,
+    movement: Movement,
 ) -> tuple[int, float, float]:
     """Holds one key for `horizon` frames and reports how it goes.
 
@@ -691,7 +678,7 @@ def threat_value(x: float, y: float, enemies: Sequence[Rect]) -> float:
     return (crowded / crowded_count if crowded_count else 0.0) - close
 
 
-def moves(*, focus: bool = True, movement: Movement = DEFAULT_MOVEMENT) -> tuple[tuple[Action, float, float], ...]:
+def moves(*, movement: Movement, focus: bool = True) -> tuple[tuple[Action, float, float], ...]:
     """Every key combination worth trying, as (keys, x per frame, y per frame).
 
     Standing still is one candidate rather than two: holding focus while going

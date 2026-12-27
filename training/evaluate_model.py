@@ -9,6 +9,7 @@ import sys
 
 import numpy as np
 
+from . import games
 from .rl import (
     CheckpointError,
     EvasiveTeacher,
@@ -63,6 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
             "that is already in a stage."
         ),
     )
+    games.add_game_argument(parser, th10_only=True)
     parser.add_argument(
         "--checkpoint",
         type=pathlib.Path,

@@ -17,7 +17,8 @@ class TestFrame:
         return Observation(
             player=Point(0, 300), inventory=Inventory(2, 0, 4, self.bombs), score=self.score,
             enemies=(), enemy_bullets=(EnemyBullet(0, 300, 20, 20, 0, 0),),
-            enemy_lasers=(), pickups=(), movement=Movement(normal_speed=6, focus_speed=1),
+            enemy_lasers=(), pickups=(),
+            movement=Movement(normal_speed=6, focus_speed=1, x_limit=184, top=32, bottom=432),
         )
 
 

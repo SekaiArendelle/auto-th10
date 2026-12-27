@@ -295,13 +295,14 @@ class EvasivePolicyTests(unittest.TestCase):
 
         # Replan through this five-bullet gap, not the entire original wave.
         x, y = -179.2, 428.82
-        steps = {key: (dx, dy) for key, dx, dy in dodging.moves()}
+        steps = {key: (dx, dy) for key, dx, dy in dodging.moves(movement=view.movement)}
         for frame in range(12):
             snapshot = make_snapshot(player=(x, y), enemy_bullets=bullets)
             action = self.policy.decide(observe(snapshot))
             dx, dy = steps[action & ~Action.SHOOT]
             hit, x, y = dodging.survival(
-                x, y, dx, dy, dodging.boxes_from(snapshot), horizon=1, margin=2.0,
+                x, y, dx, dy, dodging.boxes_from(snapshot),
+                horizon=1, margin=2.0, movement=snapshot.movement,
             )
             self.assertEqual(hit, 2, frame)
             bullets = tuple(replace(b, x=b.x + b.dx, y=b.y + b.dy) for b in bullets)

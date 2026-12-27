@@ -34,8 +34,19 @@ class EvaluateModelTests(unittest.TestCase):
         with mock.patch.object(gym_env_module, "Th10Env", return_value=core):
             return MemoryGymEnv()
 
+    def test_requires_th10(self) -> None:
+        for arguments in ([], ["--game", "th11"]):
+            with (
+                self.subTest(arguments=arguments),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as refused,
+            ):
+                evaluate_model.build_parser().parse_args(arguments)
+
+            self.assertEqual(refused.exception.code, 2)
+
     def test_defaults_use_the_training_checkpoint(self) -> None:
-        args = evaluate_model.build_parser().parse_args([])
+        args = evaluate_model.build_parser().parse_args(["--game", "th10"])
 
         self.assertEqual(args.checkpoint, evaluate_model.DEFAULT_CHECKPOINT)
         self.assertEqual(args.episodes, 1)
@@ -46,7 +57,9 @@ class EvaluateModelTests(unittest.TestCase):
     ) -> None:
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as raised:
-                evaluate_model.main(["--episodes", "2", "--max-steps", "10"])
+                evaluate_model.main(
+                    ["--game", "th10", "--episodes", "2", "--max-steps", "10"]
+                )
 
         self.assertEqual(raised.exception.code, 2)
 
@@ -68,7 +81,7 @@ class EvaluateModelTests(unittest.TestCase):
             ),
             self.assertRaisesRegex(NotInStage, "lost stage"),
         ):
-            evaluate_model.main([])
+            evaluate_model.main(["--game", "th10"])
 
         env.close.assert_called_once_with()
 

@@ -3,9 +3,13 @@ from enum import IntEnum
 from typing import Any, Mapping, Sequence
 
 from auto_th import (
-    DEFAULT_MOVEMENT, EnemyBullet, EnemyLaser, Inventory, Movement, Observation, Pickup,
+    EnemyBullet, EnemyLaser, Inventory, Movement, Observation, Pickup,
     PickupEffect, Point, Rect,
 )
+
+# TH10AI's Reimu speeds; bounds measured in TH10 1.00a Easy by holding
+# each direction with Reimu A until consecutive snapshots stopped moving.
+TH10_MOVEMENT = Movement(normal_speed=4.5, focus_speed=2.0, x_limit=184, top=32, bottom=432)
 
 _POWER_UNIT = 20
 BOMB_POWER_COST = _POWER_UNIT
@@ -91,7 +95,7 @@ class Snapshot:
 
     @property
     def movement(self) -> Movement:
-        return DEFAULT_MOVEMENT
+        return TH10_MOVEMENT
 
     def to_observation(self) -> Observation:
         """Project the raw frame without copying the hazard arrays."""

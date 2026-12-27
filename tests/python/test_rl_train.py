@@ -48,8 +48,19 @@ class TrainEntryPointTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_requires_th10(self) -> None:
+        for arguments in ([], ["--game", "th11"]):
+            with (
+                self.subTest(arguments=arguments),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as refused,
+            ):
+                train.build_parser().parse_args(arguments)
+
+            self.assertEqual(refused.exception.code, 2)
+
     def test_defaults_run_finite_dagger_then_unbounded_ppo(self) -> None:
-        args = train.build_parser().parse_args([])
+        args = train.build_parser().parse_args(["--game", "th10"])
 
         self.assertEqual(args.dagger_iterations, 100)
         self.assertIsNone(args.ppo_iterations)
@@ -68,7 +79,9 @@ class TrainEntryPointTests(unittest.TestCase):
     def test_inf_spells_an_unbounded_run(self) -> None:
         for spelling in ("inf", "INF"):
             with self.subTest(spelling=spelling):
-                args = train.build_parser().parse_args(["--ppo-iterations", spelling])
+                args = train.build_parser().parse_args(
+                    ["--game", "th10", "--ppo-iterations", spelling]
+                )
 
                 self.assertIsNone(args.ppo_iterations)
 
@@ -79,13 +92,22 @@ class TrainEntryPointTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()),
                 self.assertRaises(SystemExit) as refused,
             ):
-                train.build_parser().parse_args(["--dagger-iterations", value])
+                train.build_parser().parse_args(
+                    ["--game", "th10", "--dagger-iterations", value]
+                )
 
             self.assertEqual(refused.exception.code, 2)
 
     def test_checkpoint_snapshots_cover_intervals_and_phase_boundaries(self) -> None:
         args = train.build_parser().parse_args(
-            ["--checkpoint-dir", "runs/example", "--checkpoint-every", "25"]
+            [
+                "--game",
+                "th10",
+                "--checkpoint-dir",
+                "runs/example",
+                "--checkpoint-every",
+                "25",
+            ]
         )
 
         ordinary = train._snapshot_path(
@@ -199,6 +221,8 @@ class TrainEntryPointTests(unittest.TestCase):
             with contextlib.redirect_stderr(stderr):
                 code = train.main(
                     [
+                        "--game",
+                        "th10",
                         "--resume",
                         str(snapshot),
                         "--checkpoint-dir",
@@ -232,7 +256,7 @@ class TrainEntryPointTests(unittest.TestCase):
             contextlib.redirect_stdout(stdout),
         ):
             code = train.main(
-                ["--dagger-iterations", "2", "--ppo-iterations", "0"]
+                ["--game", "th10", "--dagger-iterations", "2", "--ppo-iterations", "0"]
             )
 
         self.assertEqual(code, 0)
@@ -297,7 +321,7 @@ class TrainEntryPointTests(unittest.TestCase):
             mock.patch.object(train, "_publish_checkpoint") as publish,
         ):
             code = train.main(
-                ["--dagger-iterations", "1", "--ppo-iterations", "1"]
+                ["--game", "th10", "--dagger-iterations", "1", "--ppo-iterations", "1"]
             )
 
         self.assertEqual(code, 0)
@@ -348,7 +372,7 @@ class TrainEntryPointTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             checkpoint_dir = pathlib.Path(directory) / "policy"
             path = checkpoint_dir / "latest.pt"
-            saved_args = train.build_parser().parse_args([])
+            saved_args = train.build_parser().parse_args(["--game", "th10"])
             saved_args.dagger_iterations = 2
             saved_args.ppo_iterations = 2
             feature_spec = FeatureSpec()
@@ -389,6 +413,8 @@ class TrainEntryPointTests(unittest.TestCase):
             ):
                 code = train.main(
                     [
+                        "--game",
+                        "th10",
                         "--resume",
                         "--checkpoint-dir",
                         str(checkpoint_dir),
@@ -402,6 +428,7 @@ class TrainEntryPointTests(unittest.TestCase):
         self.assertEqual(run_ppo_iteration.call_count, 1)
         self.assertEqual(restored.iteration, 4)
         self.assertEqual(restored.beta, 0.5)
+        self.assertNotIn("game", restored.training_state["config"])
         self.assertEqual(restored.training_state["dagger_completed"], 2)
         self.assertEqual(restored.training_state["ppo_completed"], 2)
         expected_python = random.Random()
@@ -443,14 +470,20 @@ class TrainEntryPointTests(unittest.TestCase):
 
             with contextlib.redirect_stderr(stderr):
                 code = train.main(
-                    ["--resume", "--checkpoint-dir", str(checkpoint_dir)]
+                    [
+                        "--game",
+                        "th10",
+                        "--resume",
+                        "--checkpoint-dir",
+                        str(checkpoint_dir),
+                    ]
                 )
 
         self.assertEqual(code, 1)
         self.assertIn("can only be evaluated", stderr.getvalue())
 
     def test_resume_rejects_a_limit_below_completed_work(self) -> None:
-        saved_args = train.build_parser().parse_args([])
+        saved_args = train.build_parser().parse_args(["--game", "th10"])
         saved_args.dagger_iterations = 2
         saved_args.ppo_iterations = 5
         feature_spec = FeatureSpec()
@@ -480,7 +513,9 @@ class TrainEntryPointTests(unittest.TestCase):
         )
         for arguments, overrides, phase in cases:
             with self.subTest(phase=phase):
-                requested = train.build_parser().parse_args(arguments)
+                requested = train.build_parser().parse_args(
+                    ["--game", "th10", *arguments]
+                )
                 with self.assertRaisesRegex(
                     CheckpointError, f"{phase} iterations"
                 ):
@@ -533,7 +568,7 @@ class TrainEntryPointTests(unittest.TestCase):
             mock.patch.object(train, "_publish_checkpoint"),
         ):
             code = train.main(
-                ["--dagger-iterations", "1", "--ppo-iterations", "0"]
+                ["--game", "th10", "--dagger-iterations", "1", "--ppo-iterations", "0"]
             )
 
         self.assertEqual(code, 0)
@@ -550,7 +585,7 @@ class TrainEntryPointTests(unittest.TestCase):
         )
 
     def test_hyperparameters_name_the_fixed_input_backend(self) -> None:
-        args = train.build_parser().parse_args([])
+        args = train.build_parser().parse_args(["--game", "th10"])
 
         train._write_hyperparameters(self.writer, args)
 
@@ -658,7 +693,7 @@ class TrainEntryPointTests(unittest.TestCase):
             mock.patch.object(train, "run_dagger_iteration", side_effect=KeyboardInterrupt),
             contextlib.redirect_stderr(stderr),
         ):
-            code = train.main([])
+            code = train.main(["--game", "th10"])
 
         self.assertEqual(code, 130)
         self.assertIn(
@@ -678,7 +713,7 @@ class TrainEntryPointTests(unittest.TestCase):
             ),
             self.assertRaisesRegex(NotInStage, "lost stage"),
         ):
-            train.main([])
+            train.main(["--game", "th10"])
 
         self.assertTrue(env.closed)
         self.writer.close.assert_called_once_with()
@@ -690,7 +725,7 @@ class TrainEntryPointTests(unittest.TestCase):
             mock.patch.object(train, "MemoryGymEnv", side_effect=KeyboardInterrupt),
             contextlib.redirect_stderr(stderr),
         ):
-            code = train.main([])
+            code = train.main(["--game", "th10"])
 
         self.assertEqual(code, 130)
         self.assertIn(
@@ -706,7 +741,7 @@ class TrainEntryPointTests(unittest.TestCase):
             mock.patch.object(train, "MemoryGymEnv", return_value=env),
             contextlib.redirect_stderr(stderr),
         ):
-            code = train.main([])
+            code = train.main(["--game", "th10"])
 
         self.assertEqual(code, 130)
         self.assertIn(

@@ -16,6 +16,7 @@ import sys
 import torch
 from torch.utils.tensorboard import SummaryWriter
 
+from . import games
 from .rl import (
     ActionSpec,
     ActorCritic,
@@ -51,6 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
             "this command."
         ),
     )
+    games.add_game_argument(parser, th10_only=True)
     parser.add_argument("--dagger-iterations", type=_positive_int, default=100)
     parser.add_argument(
         "--ppo-iterations",

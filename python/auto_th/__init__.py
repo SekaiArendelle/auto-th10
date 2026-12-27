@@ -5,7 +5,7 @@ from enum import IntFlag, auto
 from typing import Protocol
 
 __all__ = [
-    "Action", "ContactEnemy", "DEFAULT_MOVEMENT", "EnemyBullet", "EnemyLaser", "Inventory", "Movement",
+    "Action", "ContactEnemy", "EnemyBullet", "EnemyLaser", "Inventory", "Movement",
     "Observation", "Pickup", "PickupEffect", "Point", "Rect",
     "Frame", "GameEnv", "Transition",
 ]
@@ -100,17 +100,14 @@ class Inventory:
 class Movement:
     """Logical pixels per game frame and limits for the player's centre.
 
-    Defaults preserve the original TH10 movement model. X is centred, Y grows down.
+    X is centred, Y grows down. Each game supplies its own movement model.
     """
 
-    normal_speed: float = 4.5
-    focus_speed: float = 2.0
-    x_limit: float = 184.0
-    top: float = 32.0
-    bottom: float = 432.0
-
-
-DEFAULT_MOVEMENT = Movement()
+    normal_speed: float
+    focus_speed: float
+    x_limit: float
+    top: float
+    bottom: float
 
 
 @dataclass(frozen=True, slots=True)

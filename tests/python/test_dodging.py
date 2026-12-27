@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from auto_th import ContactEnemy
 from auto_th10 import Action, Point
+from auto_th10.types import TH10_MOVEMENT
 from fakes import make_bullet, make_enemy, make_laser, make_snapshot
 from training import dodging
 
@@ -22,7 +23,9 @@ class BoxesFromTests(unittest.TestCase):
         hazards = dodging.boxes_from(snapshot)
         for y, expected in ((400, 1), (402, 1), (403, 2), (414, 4)):
             with self.subTest(y=y):
-                hit, _, _ = dodging.survival(0, y, 0, 0, hazards, horizon=3, margin=2)
+                hit, _, _ = dodging.survival(
+                    0, y, 0, 0, hazards, movement=TH10_MOVEMENT, horizon=3, margin=2,
+                )
                 self.assertEqual(hit, expected)
 
     def test_crowding_prioritizes_incoming_shots_and_body_radius(self) -> None:
@@ -40,7 +43,7 @@ class BoxesFromTests(unittest.TestCase):
         previous = (replace(enemy, x=166),)
         bodies = dodging.body_boxes(snapshot, previous, elapsed=2)
         self.assertEqual(bodies, (dodging.box(160, 400, 130, 130, dx=-3, circular=True),))
-        self.assertEqual(dodging.survival(0, 400, 0, 0, bodies, horizon=12)[0], 10)
+        self.assertEqual(dodging.survival(0, 400, 0, 0, bodies, movement=TH10_MOVEMENT, horizon=12)[0], 10)
         self.assertFalse(dodging.body_boxes(snapshot, previous, elapsed=2, radius=150))
 
     def test_growth_affects_priority_hit_time_and_braking(self) -> None:
@@ -50,9 +53,13 @@ class BoxesFromTests(unittest.TestCase):
         bodies = dodging.body_boxes(snapshot, previous, elapsed=2)
         self.assertEqual(bodies, (dodging.box(35, 400, 10, 10, circular=True, growth=4),))
         self.assertEqual(dodging.boxes_from(snapshot, bodies=bodies, limit=1), bodies)
-        self.assertEqual(dodging.survival(0, 400, 0, 0, bodies, horizon=12)[0], 7)
-        self.assertEqual(dodging.survival(0, 400, 0, 0, bodies, horizon=8, elapsed=4)[0], 3)
-        self.assertEqual(dodging.survival(-10, 400, 0, 0, bodies, horizon=12)[0], 13)
+        self.assertEqual(dodging.survival(0, 400, 0, 0, bodies, movement=TH10_MOVEMENT, horizon=12)[0], 7)
+        self.assertEqual(dodging.survival(
+            0, 400, 0, 0, bodies, movement=TH10_MOVEMENT, horizon=8, elapsed=4,
+        )[0], 3)
+        self.assertEqual(dodging.survival(
+            -10, 400, 0, 0, bodies, movement=TH10_MOVEMENT, horizon=12,
+        )[0], 13)
 
     def test_moving_expanding_circle_keeps_growth_clock_after_braking(self) -> None:
         body = ContactEnemy(40, 400, 24, 24, 10)
@@ -60,10 +67,12 @@ class BoxesFromTests(unittest.TestCase):
         previous = (replace(body, x=44, contact_radius=6),)
         bodies = dodging.body_boxes(snapshot, previous, elapsed=2)
         # At frame 8 the centre reaches x=24 and the radius reaches 26.
-        self.assertEqual(dodging.survival(0, 400, 0, 0, bodies, horizon=12)[0], 8)
+        self.assertEqual(dodging.survival(0, 400, 0, 0, bodies, movement=TH10_MOVEMENT, horizon=12)[0], 8)
         # Braking advances the centre by four frames, not the starting radius.
         later = (dodging.box(32, 400, 10, 10, dx=-2, circular=True, growth=2),)
-        self.assertEqual(dodging.survival(0, 400, 0, 0, later, horizon=8, elapsed=4)[0], 4)
+        self.assertEqual(dodging.survival(
+            0, 400, 0, 0, later, movement=TH10_MOVEMENT, horizon=8, elapsed=4,
+        )[0], 4)
 
     def test_body_matching_ignores_order_and_does_not_extrapolate_shrinking(self) -> None:
         a = ContactEnemy(0, 400, 24, 24, 10)
@@ -159,7 +168,9 @@ class LaserPathTests(unittest.TestCase):
         beams = dodging.laser_paths(snapshot, (), 0, 12, 4.5)
         self.assertEqual(len(beams), 1)
         for y, expected in ((300.0, 2), (350.0, 1)):
-            hit, _, _ = dodging.survival(50.0, y, 0.0, 0.0, (), horizon=1, beams=beams)
+            hit, _, _ = dodging.survival(
+                50.0, y, 0.0, 0.0, (), movement=TH10_MOVEMENT, horizon=1, beams=beams,
+            )
             self.assertEqual(hit, expected)
 
     def test_translation_uses_elapsed_frames_including_braking_prefix(self) -> None:
@@ -169,7 +180,7 @@ class LaserPathTests(unittest.TestCase):
         beams = dodging.laser_paths(snapshot, (before,), 2, 12, 4.5)
         for elapsed in (0, 2):
             hit, _, _ = dodging.survival(
-                30.0, 400.0, 0.0, 0.0, (), horizon=8, beams=beams, elapsed=elapsed,
+                30.0, 400.0, 0.0, 0.0, (), movement=TH10_MOVEMENT, horizon=8, beams=beams, elapsed=elapsed,
             )
             self.assertEqual(hit + elapsed, 3)
 
@@ -227,7 +238,9 @@ class LaserBoxTests(unittest.TestCase):
 
 class SurvivalTests(unittest.TestCase):
     def test_a_clear_move_survives_the_whole_horizon(self) -> None:
-        frames, end_x, end_y = dodging.survival(0.0, 400.0, 2.0, 0.0, (), horizon=5)
+        frames, end_x, end_y = dodging.survival(
+            0.0, 400.0, 2.0, 0.0, (), movement=TH10_MOVEMENT, horizon=5,
+        )
 
         self.assertEqual(frames, 6)
         self.assertEqual((end_x, end_y), (10.0, 400.0))
@@ -235,37 +248,43 @@ class SurvivalTests(unittest.TestCase):
     def test_a_hazard_on_the_player_hits_on_the_first_frame(self) -> None:
         bullet = dodging.box(0.0, 400.0, 4.0, 4.0)
 
-        frames, _, _ = dodging.survival(0.0, 400.0, 0.0, 0.0, (bullet,), horizon=5)
+        frames, _, _ = dodging.survival(0.0, 400.0, 0.0, 0.0, (bullet,), movement=TH10_MOVEMENT, horizon=5)
 
         self.assertEqual(frames, 1)
 
     def test_a_bullet_is_extrapolated_by_its_velocity(self) -> None:
         bullet = dodging.box(0.0, 200.0, 4.0, 4.0, dy=10.0)
 
-        frames, _, _ = dodging.survival(0.0, 400.0, 0.0, 0.0, (bullet,), horizon=25)
+        frames, _, _ = dodging.survival(
+            0.0, 400.0, 0.0, 0.0, (bullet,), movement=TH10_MOVEMENT, horizon=25,
+        )
 
         self.assertEqual(frames, 20)
 
     def test_a_move_into_the_wall_slides_along_it(self) -> None:
-        frames, end_x, end_y = dodging.survival(184.0, 400.0, 3.0, -3.0, (), horizon=3)
+        frames, end_x, end_y = dodging.survival(
+            184.0, 400.0, 3.0, -3.0, (), movement=TH10_MOVEMENT, horizon=3,
+        )
 
         self.assertEqual(frames, 4)
         self.assertEqual((end_x, end_y), (184.0, 391.0))
 
     def test_bottom_wall_prevents_running_away_from_a_falling_bullet(self) -> None:
         bullet = dodging.box(0.0, 410.0, 2.0, 2.0, dy=4.0)
-        result = dodging.survival(0.0, 432.0, 0.0, 4.5, (bullet,), horizon=6)
+        result = dodging.survival(0.0, 432.0, 0.0, 4.5, (bullet,), movement=TH10_MOVEMENT, horizon=6)
         self.assertEqual(result, (4, 0.0, 432.0))
 
     def test_player_stops_at_the_top_left_corner(self) -> None:
-        result = dodging.survival(-182.0, 34.0, -3.0, -3.0, (), horizon=2)
+        result = dodging.survival(-182.0, 34.0, -3.0, -3.0, (), movement=TH10_MOVEMENT, horizon=2)
         self.assertEqual(result, (3, -184.0, 32.0))
 
     def test_the_margin_is_what_turns_a_near_miss_into_a_hit(self) -> None:
         bullet = dodging.box(4.0, 400.0, 1.0, 1.0)
 
-        hit, _, _ = dodging.survival(0.0, 400.0, 0.0, 0.0, (bullet,), horizon=1)
-        miss, _, _ = dodging.survival(0.0, 400.0, 0.0, 0.0, (bullet,), horizon=1, margin=0.0)
+        hit, _, _ = dodging.survival(0.0, 400.0, 0.0, 0.0, (bullet,), movement=TH10_MOVEMENT, horizon=1)
+        miss, _, _ = dodging.survival(
+            0.0, 400.0, 0.0, 0.0, (bullet,), movement=TH10_MOVEMENT, horizon=1, margin=0.0,
+        )
 
         self.assertEqual(hit, 1)
         self.assertEqual(miss, 2)
@@ -368,22 +387,22 @@ class AttackValueTests(unittest.TestCase):
 
 class MovesTests(unittest.TestCase):
     def test_offers_both_speeds_and_standing_still(self) -> None:
-        offered = dodging.moves()
+        offered = dodging.moves(movement=TH10_MOVEMENT)
 
         self.assertEqual(len(offered), 17)
         self.assertIn((Action.FOCUS, 0.0, 0.0), offered)
 
     def test_without_focus_only_the_full_speed_is_offered(self) -> None:
-        offered = dodging.moves(focus=False)
+        offered = dodging.moves(movement=TH10_MOVEMENT, focus=False)
 
         self.assertEqual(len(offered), 9)
         self.assertTrue(all(not (action & Action.FOCUS) for action, _, _ in offered))
 
     def test_a_diagonal_covers_the_same_distance_as_a_straight_step(self) -> None:
-        for action, step_x, step_y in dodging.moves():
+        for action, step_x, step_y in dodging.moves(movement=TH10_MOVEMENT):
             if action & (Action.LEFT | Action.RIGHT) and action & (Action.UP | Action.DOWN):
                 with self.subTest(action=action):
-                    expected = dodging.FOCUS_SPEED if action & Action.FOCUS else dodging.NORMAL_SPEED
+                    expected = TH10_MOVEMENT.focus_speed if action & Action.FOCUS else TH10_MOVEMENT.normal_speed
                     self.assertAlmostEqual(math.hypot(step_x, step_y), expected)
 
 

@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 from auto_th import Action, EnemyLaser, Movement, Pickup, PickupEffect, Point
+from auto_th10.types import TH10_MOVEMENT
 from training import dodging
 
 
@@ -16,14 +17,26 @@ class MovementTests(unittest.TestCase):
         self.assertEqual(dodging.resource_value(0.0, 200.0, (point,), urgency=1.0), 1.0)
         self.assertEqual(dodging.resource_value(0.0, 200.0, (point, reserve), urgency=1.0), 1.25)
 
-    def test_omitting_movement_preserves_th10_defaults(self) -> None:
-        moves = dodging.moves()
+    def test_shared_helpers_require_explicit_movement(self) -> None:
+        with self.assertRaises(TypeError):
+            Movement()
+        with self.assertRaises(TypeError):
+            dodging.moves()
+        with self.assertRaises(TypeError):
+            dodging.survival(0, 400, 0, 0, (), horizon=1)
+        with self.assertRaises(TypeError):
+            dodging.ring_forecast(Point(0, 400), (), 2, 0.0)
+
+    def test_explicit_th10_movement_preserves_speed_and_bounds(self) -> None:
+        moves = dodging.moves(movement=TH10_MOVEMENT)
         self.assertIn((Action.RIGHT, 4.5, 0.0), moves)
         self.assertIn((Action.UP | Action.FOCUS, 0.0, -2.0), moves)
-        self.assertEqual(dodging.survival(183.0, 431.0, 2.0, 2.0, (), horizon=1), (2, 184.0, 432.0))
-        self.assertEqual(dodging.survival(0.0, 33.0, 0.0, -2.0, (), horizon=1), (2, 0.0, 32.0))
+        end = dodging.survival(183.0, 431.0, 2.0, 2.0, (), horizon=1, movement=TH10_MOVEMENT)
+        self.assertEqual(end, (2, 184.0, 432.0))
+        end = dodging.survival(0.0, 33.0, 0.0, -2.0, (), horizon=1, movement=TH10_MOVEMENT)
+        self.assertEqual(end, (2, 0.0, 32.0))
         boxes = (dodging.box(14.0, 200.0, 1.0, 1.0), dodging.box(15.0, 200.0, 1.0, 1.0))
-        forecast = dodging.ring_forecast(Point(0.0, 200.0), boxes, 2, 0.0)
+        forecast = dodging.ring_forecast(Point(0.0, 200.0), boxes, 2, 0.0, movement=TH10_MOVEMENT)
         self.assertEqual(forecast, (dodging.box(14.0, 200.0, 5.0, 5.0),) * 3)
 
     def test_moves_use_both_speeds(self) -> None:

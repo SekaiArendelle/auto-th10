@@ -15,7 +15,7 @@ import random
 from collections.abc import Callable, Sequence
 from typing import Protocol
 
-from auto_th import DEFAULT_MOVEMENT, Action, EnemyLaser, Observation, Point, Rect
+from auto_th import Action, EnemyLaser, Movement, Observation, Point, Rect
 
 from . import dodging
 from .motion import STILL, MotionObserver
@@ -140,8 +140,8 @@ class EvasivePolicy:
         self.resource_weight = resource_weight
         self.threat_weight = threat_weight
         self.incoming_weight = incoming_weight
-        self._movement = DEFAULT_MOVEMENT
-        self._moves = dodging.moves(focus=focus, movement=self._movement)
+        self._movement: Movement | None = None
+        self._moves: tuple[tuple[Action, float, float], ...] = ()
         self.reset()
 
     def reset(self) -> None:
