@@ -14,11 +14,11 @@ static BOOL register_handler(PHANDLER_ROUTINE handler, BOOL add);
 #define Sleep(ms) ((void)(ms))
 
 /* Exercise both a prior include and a collision with the caller's macros. */
-#include "../../tools/macros.h"
+#include "../../tools/th10/macros.h"
 #undef TH10_UNREACHABLE
 #define TH10_UNREACHABLE 17
 #define RETURN_TAG_NAME 23
-#include "../../tools/th10ctl.c"
+#include "../../tools/th10/th10ctl.c"
 #if TH10_UNREACHABLE != 17 || RETURN_TAG_NAME != 23
     #error "th10ctl did not restore the original macros"
 #endif

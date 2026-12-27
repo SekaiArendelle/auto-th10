@@ -310,6 +310,7 @@ Enter a stage manually, pause with **Return to Game** selected and leave the
 window unminimized. Run one command at a time:
 
 ```powershell
+pixi run build
 pixi run ctl11 snapshot
 pixi run ctl11 hold 10 left focus shoot
 pixi run play --game th11 --policy evasive --max-steps 30

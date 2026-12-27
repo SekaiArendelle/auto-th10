@@ -59,6 +59,20 @@ pixi run build-release
 
 ## Manual Testing
 
+Build both drivers with `pixi run build`. For TH11 (windowed 1.00a, keyboard polling),
+use `pixi run ctl11` to run `build/dev/th11ctl.exe`:
+
+```powershell
+pixi run ctl11 state                     # scene, stage, clock and menu cursor
+pixi run ctl11 snapshot                  # one stable frame in native units
+pixi run ctl11 hold 10 left focus shoot  # 10 decision steps, not milliseconds
+```
+
+Start TH11 `hold` paused on **Return to Game**, with the window unminimized.
+It resumes, holds for 1–600 steps, then pauses again if still playing in the
+same stage. It stops on a stage change rather than carrying input across loading.
+For the Python environment's cross-stage behavior use `pixi run python -m auto_th11 hold 10 left focus shoot`.
+
 `th10ctl` is a small command line driver that talks to a running game through
 the same C API, without going through the Python extension. It is built by
 default (`-DAUTO_TH10_BUILD_TOOLS=OFF` skips it). Run `pixi run build` first;

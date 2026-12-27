@@ -20,7 +20,7 @@ interface in Python. Keep game-specific data native until the Python projection.
 | `python/auto_th11/` | TH11 binding, raw types, session sampling, projection and environment |
 | `python/auto_th10/_native.c`, `python/auto_th11/_native.c` | CPython bindings; each includes only its own public game API |
 | `python/auto_th10/` | Python layer: `session.py`, `types.py`, `env.py` (observations and the episode lifecycle), `restart.py` (the key sequences out of a menu), re-exported by `__init__.py` |
-| `tools/th10ctl.c` | `th10ctl`, the command line driver over the same C API — see [README.md](./README.md#manual-testing) |
+| `tools/th10/th10ctl.c`, `tools/th11/th11ctl.c` | Command line drivers over the respective public C APIs — see [README.md](./README.md#manual-testing) |
 | `docs/game-ui.md` | The game's menus and endings, screen by screen — read it before driving the UI |
 | `tests/` | CTest and Python `unittest` suites — see [Testing](tests/README.md) |
 | `benches/` | Synthetic benchmarks that require neither a game nor recorded runs |
