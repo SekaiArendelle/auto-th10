@@ -324,6 +324,20 @@ class EvasivePolicyTests(unittest.TestCase):
 
         self.assertIn(Action.RIGHT, action)
 
+    def test_does_not_aim_behind_the_player(self) -> None:
+        behind = make_enemy(-10, 420)
+        ahead = make_enemy(90, 100)
+        view = observe(make_snapshot(player=(0, 260), enemies=(behind, ahead)))
+        self.assertIn(Action.RIGHT, self.policy.decide(view))
+
+    def test_prefers_a_wider_target_but_not_across_the_field(self) -> None:
+        small = make_enemy(-24, 100)
+        wide = make_enemy(48, 100, size=44)
+        self.assertIn(Action.RIGHT, self.decide(enemies=(small, wide)))
+        distant = replace(wide, x=170, width=100)
+        self.assertIn(Action.RIGHT, self.decide(enemies=(small, wide, distant)))
+        self.assertIn(Action.LEFT, self.decide(enemies=(small, distant)))
+
     def test_does_not_move_when_already_aligned_with_the_enemy(self) -> None:
         action = self.decide(enemies=(make_enemy(0.0, 100.0),))
 
@@ -385,7 +399,7 @@ class EvasivePolicyTests(unittest.TestCase):
         def value(power: int, distance: float) -> float:
             item = Resource(distance, 400.0, ResourceKind.LARGE_POWER)
             snapshot = make_snapshot(power=power, resources=(item,))
-            return self.policy._value(*PLAYER, observe(snapshot), ())
+            return self.policy._value(*PLAYER, observe(snapshot), (), ())
 
         baseline = value(40, 72.0)
         bonus = value(20, 72.0) - baseline

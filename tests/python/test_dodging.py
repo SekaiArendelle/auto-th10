@@ -231,8 +231,18 @@ class ValueTests(unittest.TestCase):
     def test_aiming_scores_the_enemy_the_player_is_under(self) -> None:
         enemy = make_enemy(0.0, 100.0)
 
-        self.assertGreater(dodging.aim_value(0.0, (enemy,)), dodging.aim_value(100.0, (enemy,)))
-        self.assertEqual(dodging.aim_value(0.0, ()), 0.0)
+        lanes = dodging.aim_lanes(make_snapshot(player=(0, 400), enemies=(enemy,)).to_observation(), 12)
+        self.assertGreater(dodging.aim_value(0, 400, lanes), dodging.aim_value(100, 400, lanes))
+        self.assertEqual(dodging.aim_value(0, 400, ()), 0.0)
+
+    def test_aim_requires_a_forward_shot_at_both_ends_of_the_walk(self) -> None:
+        enemy = ContactEnemy(0, 380, 30, 20, contact_radius=None)
+        view = replace(make_snapshot(player=(0, 400)).to_observation(), enemies=(enemy,))
+        lanes = dodging.aim_lanes(view, 12)
+        self.assertGreater(dodging.aim_value(0, 375, lanes), 0)
+        self.assertEqual(dodging.aim_value(0, 365, lanes), 0)
+        passed = replace(view, player=Point(0, 365))
+        self.assertEqual(dodging.aim_lanes(passed, 12), ())
 
     def test_a_resource_point_pulls_harder_the_closer_it_is(self) -> None:
         point = Point(0.0, 300.0)
@@ -259,7 +269,9 @@ class ValueTests(unittest.TestCase):
         value = dodging.threat_value(0.0, 400.0, (enemy,))
 
         # 100 px away: inside the close range, and not under it.
-        self.assertAlmostEqual(value, -(1.0 - 10000.0 / dodging.THREAT_RANGE_SQR))
+        self.assertAlmostEqual(value, -(1.0 - 100.0 / math.sqrt(dodging.THREAT_RANGE_SQR)) ** 2)
+        farther = make_enemy(80, 300)
+        self.assertEqual(value, dodging.threat_value(0, 400, (farther, enemy)))
 
 
 class AttackValueTests(unittest.TestCase):

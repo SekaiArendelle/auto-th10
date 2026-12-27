@@ -258,11 +258,13 @@ class EvasivePolicy:
         if snapshot.enemy_lasers:
             beams = dodging.laser_paths(snapshot, self._previous, self._elapsed, self.horizon, margin)
 
+        lanes = dodging.aim_lanes(snapshot, self.horizon) if target is None else ()
+
         def score(end_x: float, end_y: float) -> float:
             if target is not None:
                 distance = math.hypot(target.x - end_x, target.y - end_y)
                 return dodging.ring_clearance(end_x, end_y, forecast) - distance
-            return self._value(end_x, end_y, snapshot, boxes)
+            return self._value(end_x, end_y, snapshot, boxes, lanes)
 
         ranked = []
         for action, step_x, step_y in self._moves:
@@ -368,7 +370,10 @@ class EvasivePolicy:
             self._elapsed = 0
         self._lives = snapshot.inventory.lives
 
-    def _value(self, x: float, y: float, snapshot: Observation, boxes: Sequence[dodging.Box]) -> float:
+    def _value(
+        self, x: float, y: float, snapshot: Observation, boxes: Sequence[dodging.Box],
+        lanes: Sequence[dodging.AimLane],
+    ) -> float:
         """How good the spot a move ends on is, over everything on the field.
 
         `boxes` is the hazard set the walk used, so a move is never ranked by a
@@ -379,7 +384,7 @@ class EvasivePolicy:
         urgency = max(0, 2 - reserves) / 2
         return (
             self.position_weight * dodging.position_value(x, y)
-            + self.aim_weight * dodging.aim_value(x, snapshot.enemies)
+            + self.aim_weight * dodging.aim_value(x, y, lanes)
             + self.resource_weight * dodging.resource_value(x, y, snapshot.pickups, urgency=urgency)
             + self.threat_weight * dodging.threat_value(x, y, snapshot.enemies)
             + self.incoming_weight * dodging.attack_value(x, y, boxes)

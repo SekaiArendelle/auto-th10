@@ -440,16 +440,31 @@ def position_value(x: float, y: float) -> float:
     return depth * 0.95 + centring * 0.05
 
 
-def aim_value(x: float, enemies: Sequence[Rect]) -> float:
-    """How well `x` lines up with the nearest enemy (0 to 1).
+AimLane = tuple[float, float, float]
+"""Target centre x, top of its shot box and extra lateral cost in pixels."""
 
-    GameManager.cpp's `getKillValue`: the shot goes straight up, so a policy
-    that wants to hurt anything has to be under it. The snapshot's enemies carry
-    a box instead of the reference's velocity, so only the position is aligned.
-    """
-    if not enemies:
-        return 0.0
-    nearest = min(_ENEMY_AIM_RANGE, min(abs(enemy.x - x) for enemy in enemies))
+
+def aim_lanes(snapshot: Observation, horizon: int) -> tuple[AimLane, ...]:
+    """Consider forward targets only; don't turn back for a passed enemy."""
+    # A tuning ramp, not a health estimate. Score each width independently
+    # so an unrelated wider target cannot erase a preference between two lanes.
+    # Long custom walks must not price narrow targets out of aim range.
+    budget = min(60.0, snapshot.movement.normal_speed * horizon)
+    lanes = []
+    for enemy in snapshot.enemies:
+        top = enemy.y - enemy.height / 2
+        if top < snapshot.player.y:
+            bonus = min(budget, 3.0 * max(0.0, enemy.width - 22.0))
+            lanes.append((enemy.x, top, budget - bonus))
+    return tuple(lanes)
+
+
+def aim_value(x: float, y: float, lanes: Sequence[AimLane]) -> float:
+    """How well the endpoint lines up with a still reachable shot (0 to 1)."""
+    nearest = _ENEMY_AIM_RANGE
+    for target, top, cost in lanes:
+        if top < y:
+            nearest = min(nearest, abs(target - x) + cost)
     return (_ENEMY_AIM_RANGE - nearest) / _ENEMY_AIM_RANGE
 
 
@@ -518,17 +533,14 @@ def resource_value(
 def threat_value(x: float, y: float, enemies: Sequence[Rect]) -> float:
     """How dangerous the enemies themselves make a spot (0 to at most -3).
 
-    Both terms are GameManager.cpp's `getThreatValue`, averaged over the enemies
-    they apply to so that one distant enemy cannot cancel out one close one:
-    standing under an enemy that is still in the top half is where a wall of
-    bullets closes in, and standing close to any enemy risks being flown into.
+    Keep the reference firing angle term, but use the nearest body for
+    proximity so another enemy entering range cannot dilute the risk.
     """
     if not enemies:
         return 0.0
     crowded = 0.0
     crowded_count = 0
-    close = 0.0
-    close_count = 0
+    nearest = THREAT_RANGE_SQR
     for enemy in enemies:
         if enemy.y <= CROWDED_Y:
             offset_x = x - enemy.x
@@ -540,12 +552,12 @@ def threat_value(x: float, y: float, enemies: Sequence[Rect]) -> float:
                 crowded -= (-offset_y / length) + 1.0
             crowded_count += 1
         distance = (x - enemy.x) ** 2 + (y - enemy.y) ** 2
-        if distance <= THREAT_RANGE_SQR and can_collide(enemy):
-            close -= 1.0 - distance / THREAT_RANGE_SQR
-            close_count += 1
-    return (crowded / crowded_count if crowded_count else 0.0) + (
-        close / close_count if close_count else 0.0
-    )
+        if distance < nearest and can_collide(enemy):
+            nearest = distance
+    # Fade smoothly at the edge instead of steering hardest there. The
+    # survival walk still rejects actual body collisions before ranking.
+    close = (1.0 - math.sqrt(nearest / THREAT_RANGE_SQR)) ** 2
+    return (crowded / crowded_count if crowded_count else 0.0) - close
 
 
 def moves(*, focus: bool = True, movement: Movement = DEFAULT_MOVEMENT) -> tuple[tuple[Action, float, float], ...]:

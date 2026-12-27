@@ -189,6 +189,13 @@ doubled below one bomb. The bonus falls to zero 144 pixels from the candidate
 endpoint, even if a non-power item is closer. Dataset schema 2 records the raw
 pickup ID as `kind`; RL feature schema 4 still encodes positions only.
 
+Aim requires the shot box to extend ahead of the player both now and at the
+candidate endpoint. Each pixel of width above 22 offsets three pixels of
+lateral travel, capped at one full-speed walk or 60 pixels, whichever is less.
+This is a preference for wider targets, not an estimate of their health. The nearest collidable body adds a penalty that fades
+quadratically to zero at the edge of the proximity range. Neither preference
+can override the survival check.
+
 Against a single central enemy, a full circle of bullets translating together
 (no lasers) switches the endpoint preference to a moving tangent around the
 shooter. The aim is to draw successive volleys away from the next opening.
