@@ -8,10 +8,13 @@ Start the game, enter a stage by hand, and run it.
 import argparse
 import json
 import statistics
+from contextlib import ExitStack
+from pathlib import Path
 
 from . import games
 from .loop import EpisodeResult, run_episodes
-from .policy import POLICIES
+from .policy import POLICIES, EvasivePolicy
+from .trace import PlayTrace
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,22 +36,45 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="decisions per episode; unlimited when omitted",
     )
+    parser.add_argument("--trace", type=Path, help="write a new scripted play diagnostic JSONL file")
     parser.add_argument("--json", action="store_true", help="print one JSON object per line")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        games.validate_episodes(args.game, args.episodes)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.max_steps is not None and args.max_steps < 1:
+        parser.error("--max-steps must be positive")
     policy = POLICIES[args.policy]()
     results: list[EpisodeResult] = []
 
-    with games.make_environment(args.game, args.episodes) as env:
+    with ExitStack() as stack:
+        trace = None
+        if args.trace is not None:
+            args.trace.parent.mkdir(parents=True, exist_ok=True)
+            stream = stack.enter_context(args.trace.open("x", encoding="utf-8"))
+            if isinstance(policy, EvasivePolicy):
+                policy.trace_decisions = True
+            trace = PlayTrace(stream, args.game, policy)
+
+        def finish(result: EpisodeResult) -> None:
+            results.append(result)
+            if trace is not None:
+                trace.finish(result)
+
+        env = stack.enter_context(games.make_environment(args.game, args.episodes))
         run_episodes(
             env,
             policy,
             args.episodes,
             max_steps=args.max_steps,
-            on_episode=results.append,
+            on_step=trace.record if trace else None,
+            on_episode=finish,
         )
 
     report(results, as_json=args.json)

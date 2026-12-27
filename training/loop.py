@@ -21,6 +21,8 @@ class Step[F: Frame]:
 
     episode: int
     index: int
+    frames: int
+    requested: Action
     observation: F
     action: Action
     reward: float
@@ -102,6 +104,8 @@ def run_episode[F: Frame, T: Transition](
                     Step(
                         episode=episode,
                         index=steps - 1,
+                        frames=transition.frames,
+                        requested=action,
                         observation=transition.observation,
                         action=transition.action,
                         reward=reward,

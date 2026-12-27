@@ -244,6 +244,10 @@ class EvasivePolicyTests(unittest.TestCase):
         action = self.decide(enemy_bullets=bullets)
         self.assertIn(Action.RIGHT, action)
         self.assertNotIn(Action.FOCUS, action)
+        traced = EvasivePolicy()
+        traced.trace_decisions = True
+        self.assertEqual(traced.decide(observe(make_snapshot(player=PLAYER, enemy_bullets=bullets))), action)
+        self.assertEqual(traced.last_decision.brake_after, 4)
 
     def test_replanning_can_brake_before_the_pocket_wall_without_bombing(self) -> None:
         # The only escape from the falling bullet is two fast steps right.
@@ -270,6 +274,10 @@ class EvasivePolicyTests(unittest.TestCase):
         for power, direction in ((0, Action.RIGHT), (20, Action.LEFT)):
             snapshot = make_snapshot(player=(-179.2, 428.82), power=power, enemy_bullets=bullets)
             action, alternatives = self.policy.recommend_with_alternatives(observe(snapshot))
+            traced = EvasivePolicy()
+            traced.trace_decisions = True
+            self.assertEqual(traced.recommend_with_alternatives(observe(snapshot)), (action, alternatives))
+            self.assertEqual(traced.last_decision.margin, traced.margin if power else 2.0)
             self.assertEqual(action, direction | Action.DOWN | Action.SHOOT)
             self.assertIn(action, alternatives)
 

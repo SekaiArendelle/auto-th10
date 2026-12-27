@@ -4,13 +4,17 @@ import json
 import pathlib
 import tempfile
 import unittest
+from dataclasses import replace
 from unittest import mock
 
+from auto_th import Transition
 from auto_th10 import Action, NotInStage, Resource
+from auto_th11.session import Frame as Th11Frame
 from fakes import make_bullet, make_enemy, make_laser, make_snapshot, observe
-from training import collect, evaluate, games
+from training import collect, evaluate, games, trace
 from training.dataset import SCHEMA_VERSION, to_row
 from training.loop import EpisodeResult, Step
+from training.policy import EvasivePolicy
 
 
 class EvaluateTests(unittest.TestCase):
@@ -21,6 +25,95 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(args.policy, "evasive")
         self.assertEqual(args.episodes, 1)
         self.assertIsNone(args.max_steps)
+        self.assertIsNone(args.trace)
+
+    def test_trace_separates_requested_action_from_result(self) -> None:
+        from_frame = observe(make_snapshot(
+            player=(0, 300), power=100, enemy_bullets=(make_bullet(0, 300, size=40, dy=0),),
+        ))
+        to_frame = observe(make_snapshot(lives=-1, game_over=True))
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(games, "make_environment") as factory,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            path = pathlib.Path(directory, "new", "run.jsonl")
+            env = factory.return_value.__enter__.return_value
+            env.reset.return_value = from_frame
+            env.frames = 0
+            env.step.return_value = Transition(from_frame, Action.NONE, to_frame, 3, True)
+            args = ["--game", "th10", "--trace", str(path)]
+            evaluate.main(args)
+            header, step, end = map(json.loads, path.read_text().splitlines())
+            self.assertEqual(header["game"], "th10")
+            self.assertEqual(step["decision"]["bomb_reason"], "predictive")
+            self.assertEqual(step["decision"]["first_hit"], 1)
+            self.assertEqual(step["frames"], 3)
+            self.assertEqual(step["applied"], "NONE")
+            self.assertIn("BOMB", step["requested"])
+            self.assertIn("life_lost", step["events"])
+            self.assertIn("action_changed", step["events"])
+            self.assertNotIn("bomb_applied", step["events"])
+            self.assertEqual(end["ending"], "game_over")
+            with self.assertRaises(FileExistsError):
+                evaluate.main(args)
+            factory.assert_called_once()
+
+    def test_invalid_limits_do_not_reserve_trace_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(io.StringIO()):
+            path = pathlib.Path(directory, "trace.jsonl")
+            for option, limit in (("--episodes", "2"), ("--episodes", "0"), ("--max-steps", "0")):
+                with self.assertRaises(SystemExit):
+                    evaluate.main(["--game", "th11", "--trace", str(path), option, limit])
+                self.assertFalse(path.exists())
+
+    def test_trace_th11_rescue(self) -> None:
+        view = make_snapshot(power=40).to_observation()
+        hit = replace(view, inventory=replace(view.inventory, deathbomb_frames=2))
+        start, middle, end = Th11Frame(20, view, 2), Th11Frame(21, hit, 2), Th11Frame(22, view, 2)
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(games, "make_environment") as factory,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            path = pathlib.Path(directory, "run.jsonl")
+            env = factory.return_value.__enter__.return_value
+            env.reset.return_value = start
+            env.frames = 0
+            env.step.side_effect = [
+                Transition(start, Action.NONE, middle, 1, False),
+                Transition(middle, Action.BOMB, end, 1, False),
+            ]
+            evaluate.main(["--game", "th11", "--max-steps", "2", "--trace", str(path)])
+            header, first, rescue, result = map(json.loads, path.read_text().splitlines())
+            self.assertEqual(header["game"], "th11")
+            self.assertIn("deathbomb_window", first["events"])
+            self.assertEqual(rescue["frame"], 1)
+            self.assertEqual(rescue["decision"]["bomb_reason"], "deathbomb")
+            self.assertIsNone(rescue["decision"]["first_hit"])
+            self.assertEqual(result["ending"], "step_limit")
+
+    def test_trace_restarts_frame_and_drift_tracking_each_episode(self) -> None:
+        stream = io.StringIO()
+        recorder = trace.PlayTrace(stream, "th10", EvasivePolicy())
+        frame = observe(make_snapshot())
+        for episode in range(2):
+            recorder.record(Step(episode, 0, 3, Action.NONE, frame, Action.NONE, 0.0, frame, True))
+            recorder.drifting = True
+            recorder.finish(EpisodeResult(episode, 1, 3, 0, 0.0, "game_over"))
+            self.assertFalse(recorder.drifting)
+        rows = map(json.loads, stream.getvalue().splitlines())
+        self.assertEqual([row["frame"] for row in rows if row["type"] == "step"], [0, 0])
+
+    def test_event_windows_merge_and_stop_at_episode_end(self) -> None:
+        stream = io.StringIO()
+        for i in range(9):
+            row = {"type": "end" if i == 5 else "step", "step": i,
+                   "events": ["life_lost"] if i in (2, 4, 8) else ["frame_gap"]}
+            print(json.dumps(row), file=stream)
+        stream.seek(0)
+        rows = trace.event_rows(stream, "life_lost", 1)
+        self.assertEqual([json.loads(line)["step"] for line in rows], [1, 2, 3, 4, 7, 8])
 
     def test_game_is_required_before_play_or_recording(self) -> None:
         for command in (evaluate, collect):
@@ -115,6 +208,8 @@ class CollectTests(unittest.TestCase):
         self.step = Step(
             episode=0,
             index=3,
+            frames=1,
+            requested=Action.SHOOT,
             observation=observe(
                 make_snapshot(
                     score=42,
@@ -144,6 +239,8 @@ class CollectTests(unittest.TestCase):
         step = Step(
             episode=0,
             index=0,
+            frames=1,
+            requested=Action.NONE,
             observation=observe(
                 make_snapshot(
                     enemies=(make_enemy(3.0, 4.0, size=24.0),),

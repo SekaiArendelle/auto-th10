@@ -13,6 +13,7 @@ lives in `dodging.py`, next to the reference each number came from.
 import math
 import random
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 from auto_th import Action, EnemyLaser, Movement, Observation, Point, Rect
@@ -72,6 +73,21 @@ class RandomPolicy:
 
     def decide(self, observation: Observation) -> Action:
         return self._random.choice(self.choices)
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    """Search evidence for the latest recommendation, before input is committed."""
+
+    drift: Point
+    cooldown: int
+    bomb_reason: str | None
+    first_hit: int | None = None
+    brake_after: int | None = None
+    ring_target: Point | None = None
+    margin: float | None = None
+    boxes: int | None = None
+    alternatives: int | None = None
 
 
 class EvasivePolicy:
@@ -140,6 +156,7 @@ class EvasivePolicy:
         self.resource_weight = resource_weight
         self.threat_weight = threat_weight
         self.incoming_weight = incoming_weight
+        self.trace_decisions = False
         self._movement: Movement | None = None
         self._moves: tuple[tuple[Action, float, float], ...] = ()
         self.reset()
@@ -148,6 +165,7 @@ class EvasivePolicy:
         """Forget decision state before starting an independent trajectory."""
         self._cooldown = 0
         self._lives = 0
+        self.last_decision: Decision | None = None
         self._observer = MotionObserver()
         self._drift = STILL
         self._decisions = 0
@@ -187,10 +205,13 @@ class EvasivePolicy:
         self._pending = snapshot.enemy_lasers
         self._pending_bodies = snapshot.enemies
         self._drift = self._observer.preview(snapshot, self._elapsed)
+        self.last_decision = None
         if snapshot.inventory.deathbomb_frames > 0 and snapshot.inventory.can_request_bomb:
             # A confirmed rescue window outranks both route search and the
             # estimated cooldown from an earlier, possibly missed, request.
             rescue = shoot_action(snapshot, decision) | Action.BOMB
+            if self.trace_decisions:
+                self.last_decision = Decision(self._drift, self._cooldown, "deathbomb")
             return rescue, (rescue,)
         target = dodging.ring_target(snapshot, self.horizon)
         radius = self.scan_radius if target is None else math.inf
@@ -228,7 +249,8 @@ class EvasivePolicy:
                     reach + box[3] + abs(box[5]) * self.horizon + box[7] * growth_frames
                 )
             )
-        frames, action, alternatives = self._escape(snapshot, boxes, self.margin, target, forecast)
+        margin = self.margin
+        frames, action, alternatives, brake = self._escape(snapshot, boxes, margin, target, forecast)
         # Without a bomb available, a route that grazes the safety buffer is
         # preferable to being pinned against a wall. Never suppress a bomb
         # or relax a margin the caller already set tighter than this.
@@ -243,7 +265,8 @@ class EvasivePolicy:
         ):
             tighter = self._escape(snapshot, boxes, 2.0, target, forecast)
             if tighter[0] > frames:
-                frames, action, alternatives = tighter
+                frames, action, alternatives, brake = tighter
+                margin = 2.0
 
         common = shoot_action(snapshot, decision)
         if (
@@ -253,6 +276,12 @@ class EvasivePolicy:
             and snapshot.inventory.can_request_bomb
         ):
             common |= Action.BOMB
+        if self.trace_decisions:
+            self.last_decision = Decision(
+                self._drift, self._cooldown, "predictive" if common & Action.BOMB else None,
+                first_hit=frames if frames <= self.horizon else None, brake_after=brake,
+                ring_target=target, margin=margin, boxes=len(boxes), alternatives=len(alternatives),
+            )
         return (
             action | common,
             tuple(key | common for key in alternatives),
@@ -261,7 +290,7 @@ class EvasivePolicy:
     def _escape(
         self, snapshot: Observation, boxes: Sequence[dodging.Box], margin: float,
         target: Point | None, forecast: Sequence[dodging.Box],
-    ) -> tuple[int, Action, tuple[Action, ...]]:
+    ) -> tuple[int, Action, tuple[Action, ...], int | None]:
         """Rank movement independently of shooting and bomb availability."""
         x, y = snapshot.player.x, snapshot.player.y
         beams = ()
@@ -313,6 +342,7 @@ class EvasivePolicy:
         survivors = [move for move in ranked if move[0] > self.horizon]
         # Reconsider shorter prefixes on each decision so the previous
         # four-frame sidestep can still brake after three more frames.
+        brake_after = None
         for brake in range(min(4, self.horizon - 1), 0, -1):
             if survivors:
                 break
@@ -335,6 +365,7 @@ class EvasivePolicy:
                 )
                 if hit > remaining:
                     value = score(end_x, end_y)
+                    brake_after = brake
                     survivors.append((self.horizon + 1, value, focused, key))
         if survivors:
             frames, _, _, action = max(survivors, key=lambda move: (move[1], move[2]))
@@ -342,7 +373,7 @@ class EvasivePolicy:
         else:
             frames, _, _, action = max(ranked, key=lambda move: move[:3])
             acceptable = [move for move in ranked if move[0] == frames]
-        return frames, action, tuple(candidate[3] for candidate in acceptable)
+        return frames, action, tuple(candidate[3] for candidate in acceptable), brake_after
 
     def commit(self, action: Action | int, *, frames: int = 1) -> None:
         """Advance decision state using the action that was actually executed."""

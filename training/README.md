@@ -304,6 +304,29 @@ pixi run ctl11 hold 10 left focus shoot
 pixi run play --game th11 --policy evasive --max-steps 30
 ```
 
+For either game, add `--trace PATH` to scripted play to create a **new** local
+JSONL file (existing files are never overwritten). Tracing is off by default.
+Inspect event windows offline without opening a game:
+
+~~~powershell
+pixi run play --game th11 --trace runs/play11.jsonl
+pixi run python -m training.trace runs/play11.jsonl --event life_lost --context 15
+~~~
+
+The run header identifies the game, policy and prediction horizon. Each step
+records the before/after player state, object counts, requested and applied keys,
+and events. Frame offsets start at zero per episode; `frames` is elapsed game time,
+not necessarily input duration. Each completed episode has an end row. A trace
+is diagnostic, not a full snapshot recording or an input replay.
+
+Omit `--event` to see all events. Context counts decisions, not frames. Look for
+`action_changed`, `frame_gap`, `no_progress`, `life_lost`, `life_gained`, `power_drop`,
+`deathbomb_window`, `bomb_requested`, `bomb_applied`, `drift_start`, `drift_stop` and
+`terminated`. Applied means reported by the environment, not proof a bomb fired.
+Evasive decisions include estimated drift, cooldown, bomb reason, ring target,
+margin, box and alternative counts, and planned braking time. A null first hit
+means no predicted collision within the horizon or a rescue that skipped search.
+
 The snapshot command is read-only. Both control commands share a thread-local
 keyboard queue with TH11, without switching focus, sending desktop keystrokes
 or writing game memory. TH11 can be foreground for viewing. Unlike the TH10

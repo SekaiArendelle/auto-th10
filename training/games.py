@@ -11,11 +11,17 @@ def add_game_argument(parser: argparse.ArgumentParser, *, th10_only: bool = Fals
     parser.add_argument("--game", choices=games, required=True, help="game to run")
 
 
+def validate_episodes(game: str, episodes: int) -> None:
+    if episodes < 1:
+        raise ValueError("episodes must be positive")
+    if game == "th11" and episodes != 1:
+        raise ValueError("TH11 supports one manually started episode")
+
+
 def make_environment(game: str, episodes: int) -> Th10Env | Th11Env:
+    validate_episodes(game, episodes)
     if game == "th10":
         return Th10Env(settings=Settings.for_episodes(episodes))
     if game == "th11":
-        if episodes != 1:
-            raise ValueError("TH11 supports one manually started episode")
         return Th11Env()
     raise ValueError(f"unsupported game: {game}")
