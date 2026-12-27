@@ -68,7 +68,9 @@ class EvaluateTests(unittest.TestCase):
                 self.assertFalse(path.exists())
 
     def test_trace_th11_rescue(self) -> None:
-        view = make_snapshot(power=40).to_observation()
+        view = make_snapshot(
+            power=40, player=(0, 300), enemy_bullets=(make_bullet(0, 300),),
+        ).to_observation()
         hit = replace(view, inventory=replace(view.inventory, deathbomb_frames=2))
         start, middle, end = Th11Frame(20, view, 2), Th11Frame(21, hit, 2), Th11Frame(22, view, 2)
         with (
@@ -87,6 +89,8 @@ class EvaluateTests(unittest.TestCase):
             evaluate.main(["--game", "th11", "--max-steps", "2", "--trace", str(path)])
             header, first, rescue, result = map(json.loads, path.read_text().splitlines())
             self.assertEqual(header["game"], "th11")
+            self.assertEqual(first["decision"]["first_hit"], 1)
+            self.assertNotIn("bomb_requested", first["events"])
             self.assertIn("deathbomb_window", first["events"])
             self.assertEqual(rescue["frame"], 1)
             self.assertEqual(rescue["decision"]["bomb_reason"], "deathbomb")

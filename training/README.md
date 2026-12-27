@@ -224,9 +224,20 @@ for the next dodge, it penalizes endpoints near projected hazards 6, 12 and
 18 frames beyond the walk. These estimates cannot trigger a bomb. When the pattern
 disappears the usual aim and pickup preferences return.
 
+In the ordinary hazard scan, endpoints inside a 60 px boundary strip lose
+position score quadratically on each axis, without ruling out a necessary
+wall dodge. If the best straight walk ends within 30 px of a boundary, the
+policy probes up to three top choices for a way out: wait or head in a
+cardinal direction for up to 12 more frames. This reuses at most 24 nearby
+hazards and only breaks preferences between short-term survivors. It cannot
+predict new spawns, and finding no exit does not by itself trigger a bomb.
+
 If no straight move survives, the policy tries braking after four,
-three, two or one frame to fit into narrow gaps. If all fail, it chooses the
-move that lasts longest and spends a bomb only when a hit is imminent. Below
+three, two or one frame to fit into narrow gaps. If braking also fails, a
+bounded search tries changing direction, starting just before impact and
+backtracking to earlier turns. Only routes that survive the full horizon
+qualify (trace: `turned`); only the first input is committed. Without such a
+route the policy chooses the move that lasts longest. Below
 the power cost of a bomb, with no lasers or enemies in the hazard scan,
 it also tries a tighter two-pixel safety margin and
 switches only if that extends the predicted walk. This is a last-resort
@@ -303,6 +314,12 @@ pixi run ctl11 snapshot
 pixi run ctl11 hold 10 left focus shoot
 pixi run play --game th11 --policy evasive --max-steps 30
 ```
+
+TH11 scripted evasive play waits for a confirmed deathbomb window before
+spending power. Conservative laser predictions can otherwise exhaust reserves
+without an actual hit. This trades advance protection for economy: a stall
+that skips the entire rescue window can still cost a life. TH10 does not
+expose this window and keeps predictive bombing.
 
 For either game, add `--trace PATH` to scripted play to create a **new** local
 JSONL file (existing files are never overwritten). Tracing is off by default.

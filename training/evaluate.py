@@ -50,7 +50,13 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(error))
     if args.max_steps is not None and args.max_steps < 1:
         parser.error("--max-steps must be positive")
-    policy = POLICIES[args.policy]()
+    # TH11 exposes the rescue window; wait for confirmation instead of
+    # spending power on conservative collision predictions. TH10 doesn't.
+    policy = (
+        EvasivePolicy(bomb_frames=0)
+        if args.game == "th11" and args.policy == "evasive"
+        else POLICIES[args.policy]()
+    )
     results: list[EpisodeResult] = []
 
     with ExitStack() as stack:
