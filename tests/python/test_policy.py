@@ -264,6 +264,23 @@ class EvasivePolicyTests(unittest.TestCase):
             expected = Action.RIGHT if frame < 2 else Action.FOCUS
             self.assertEqual(action, expected | Action.SHOOT)
 
+    def test_turn_between_crossing_shots_instead_of_bombing(self) -> None:
+        view = observe(make_snapshot(
+            player=(0, 300), power=40,
+            enemy_bullets=(
+                make_bullet(12, 300, size=10, dx=-4, dy=1),
+                make_bullet(-12, 292, size=10, dx=3, dy=0),
+            ),
+        ))
+        policy = EvasivePolicy(horizon=6, bomb_frames=6)
+        policy.trace_decisions = True
+        action, alternatives = policy.recommend_with_alternatives(view)
+        self.assertEqual(action, Action.LEFT | Action.DOWN | Action.SHOOT)
+        self.assertEqual(alternatives, (action,))
+        self.assertTrue(policy.last_decision.turned)
+        self.assertIsNone(policy.last_decision.first_hit)
+        self.assertIsNone(policy.last_decision.brake_after)
+
     def test_powerless_corner_escape_can_graze_the_safety_buffer(self) -> None:
         # Reduced from an Extra ending. At the usual margin, walking into
         # the left wall lasts longest. A tighter walk can slip to the right.

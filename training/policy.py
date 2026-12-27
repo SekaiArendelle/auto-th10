@@ -21,6 +21,7 @@ from auto_th import Action, EnemyLaser, Movement, Observation, Point, Rect
 from . import dodging
 from .motion import STILL, MotionObserver
 from .shooting import shoot_action
+from .turns import edge_choice, turn_survivors
 
 
 class Policy(Protocol):
@@ -88,6 +89,7 @@ class Decision:
     margin: float | None = None
     boxes: int | None = None
     alternatives: int | None = None
+    turned: bool = False
 
 
 class EvasivePolicy:
@@ -250,7 +252,7 @@ class EvasivePolicy:
                 )
             )
         margin = self.margin
-        frames, action, alternatives, brake = self._escape(snapshot, boxes, margin, target, forecast)
+        frames, action, alternatives, brake, turned = self._escape(snapshot, boxes, margin, target, forecast)
         # Without a bomb available, a route that grazes the safety buffer is
         # preferable to being pinned against a wall. Never suppress a bomb
         # or relax a margin the caller already set tighter than this.
@@ -265,7 +267,7 @@ class EvasivePolicy:
         ):
             tighter = self._escape(snapshot, boxes, 2.0, target, forecast)
             if tighter[0] > frames:
-                frames, action, alternatives, brake = tighter
+                frames, action, alternatives, brake, turned = tighter
                 margin = 2.0
 
         common = shoot_action(snapshot, decision)
@@ -281,6 +283,7 @@ class EvasivePolicy:
                 self._drift, self._cooldown, "predictive" if common & Action.BOMB else None,
                 first_hit=frames if frames <= self.horizon else None, brake_after=brake,
                 ring_target=target, margin=margin, boxes=len(boxes), alternatives=len(alternatives),
+                turned=turned,
             )
         return (
             action | common,
@@ -290,7 +293,7 @@ class EvasivePolicy:
     def _escape(
         self, snapshot: Observation, boxes: Sequence[dodging.Box], margin: float,
         target: Point | None, forecast: Sequence[dodging.Box],
-    ) -> tuple[int, Action, tuple[Action, ...], int | None]:
+    ) -> tuple[int, Action, tuple[Action, ...], int | None, bool]:
         """Rank movement independently of shooting and bomb availability."""
         x, y = snapshot.player.x, snapshot.player.y
         beams = ()
@@ -306,7 +309,10 @@ class EvasivePolicy:
             if target is not None:
                 distance = math.hypot(target.x - end_x, target.y - end_y)
                 return dodging.ring_clearance(end_x, end_y, forecast) - distance
-            return self._value(end_x, end_y, snapshot, boxes, lanes)
+            value = self._value(end_x, end_y, snapshot, boxes, lanes)
+            if boxes or beams:
+                value -= self.position_weight * dodging.wall_cost(end_x, end_y, snapshot.movement)
+            return value
 
         moves = self._moves
         drift = self._drift
@@ -368,12 +374,26 @@ class EvasivePolicy:
                     brake_after = brake
                     survivors.append((self.horizon + 1, value, focused, key))
         if survivors:
-            frames, _, _, action = max(survivors, key=lambda move: (move[1], move[2]))
+            frames = self.horizon + 1
+            if brake_after is None and target is None:
+                action = edge_choice(
+                    snapshot, survivors, moves, boxes, self._previous, self._elapsed,
+                    self.horizon, margin, drift,
+                )
+            else:
+                action = max(survivors, key=lambda move: move[1:3])[3]
             acceptable = survivors
         else:
             frames, _, _, action = max(ranked, key=lambda move: move[:3])
+            if frames > 1:
+                turns = turn_survivors(snapshot, boxes, beams, moves, ranked, self.horizon, margin)
+                if turns:
+                    # Replan next frame. Prefer a witnessed route whose first
+                    # input also tolerates a late update before the turn.
+                    best = max((move for move in ranked if move[3] in turns), key=lambda move: move[:3])
+                    return self.horizon + 1, best[3], turns, None, True
             acceptable = [move for move in ranked if move[0] == frames]
-        return frames, action, tuple(candidate[3] for candidate in acceptable), brake_after
+        return frames, action, tuple(candidate[3] for candidate in acceptable), brake_after, False
 
     def commit(self, action: Action | int, *, frames: int = 1) -> None:
         """Advance decision state using the action that was actually executed."""

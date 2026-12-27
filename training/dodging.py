@@ -542,6 +542,18 @@ def survival(
     return horizon + 1, x, y
 
 
+def wall_cost(x: float, y: float, movement: Movement) -> float:
+    """Charge for lost escape space on each axis, especially in corners.
+
+    A 60 px buffer leaves roughly one fast walk of room. The quadratic
+    taper keeps small incursions cheap while discouraging sliding along
+    a boundary. Use the actual movement limits, not the scoring map.
+    """
+    side = max(0.0, 1.0 - (movement.x_limit - abs(x)) / 60.0)
+    end = max(0.0, 1.0 - min(y - movement.top, movement.bottom - y) / 60.0)
+    return side * side + end * end
+
+
 def position_value(x: float, y: float) -> float:
     """How good a spot on the field is with nothing on it (0 to 1).
 
