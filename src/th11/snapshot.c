@@ -101,6 +101,17 @@ enum {
     TIMED_LINE_VTABLE = 0x494abc,
     TIMED_PHASE = 0x0c,
     TIMED_FADING = 5,
+    /* 0x4272c0, checked on Stage 4: counter resets to 1 at clocks
+     * 10634/10654/10704 (180 warning, 20 widening, 50 active).
+     * Next wave grew 8/frame to 460, widening to 16. Scripted rotation
+     * changed +54 even with zero angular increment in the update. */
+    TIMED_TIMER = 0x18,
+    TIMED_GROWTH = 0x60,
+    TIMED_CAP = 0x460,
+    TIMED_WIDTH = 0x468,
+    TIMED_WARNING = 0x470,
+    TIMED_WIDENING = 0x474,
+    TIMED_ACTIVE = 0x478,
     LINE_ORIGIN = 0x3c,
     LINE_ANGLE = 0x54,
     LINE_LENGTH = 0x58,
@@ -301,12 +312,31 @@ static bool projectiles(const th11_session *session, th11_snapshot *out, th11_re
     return true;
 }
 
+static bool timed_laser(const th11_session *session, const unsigned char *data, th11_laser *laser,
+                        th11_result *failure) {
+    unsigned char timing[TIMED_ACTIVE + sizeof(int32_t) - TIMED_CAP];
+    if (!READ(laser->track + TIMED_CAP, timing))
+        return false;
+    memcpy(&laser->timer, data + TIMED_TIMER, sizeof(laser->timer));
+    memcpy(&laser->growth, data + TIMED_GROWTH, sizeof(laser->growth));
+    memcpy(&laser->max_length, timing, sizeof(laser->max_length));
+    memcpy(&laser->target_width, timing + TIMED_WIDTH - TIMED_CAP, sizeof(laser->target_width));
+    memcpy(&laser->warning, timing + TIMED_WARNING - TIMED_CAP, sizeof(laser->warning));
+    memcpy(&laser->widening, timing + TIMED_WIDENING - TIMED_CAP, sizeof(laser->widening));
+    memcpy(&laser->active, timing + TIMED_ACTIVE - TIMED_CAP, sizeof(laser->active));
+    if (!isfinite(laser->growth) || !isfinite(laser->max_length) || !isfinite(laser->target_width))
+        return invalid(failure, "Invalid TH11 timed laser geometry");
+    return true;
+}
+
 static bool lasers(const th11_session *session, th11_snapshot *out, th11_result *failure) {
     uint32_t manager, node;
     if (!object(session, LASERS, &manager, failure) || !READ(manager + LASER_HEAD, node))
         return false;
     for (unsigned count = 0; node; ++count) {
-        unsigned char data[LINE_WIDTH + sizeof(float)];
+        unsigned char data[TIMED_GROWTH + sizeof(float)];
+        th11_laser laser = {0};
+        uint32_t address = node;
         uint32_t vtable;
         uint32_t phase = 0;
         float pos[2], angle, length, width;
@@ -323,9 +353,11 @@ static bool lasers(const th11_session *session, th11_snapshot *out, th11_result 
         memcpy(&node, data + LASER_NEXT, sizeof(node));
         if (vtable == TIMED_LINE_VTABLE) {
             memcpy(&phase, data + TIMED_PHASE, sizeof(phase));
-
             if (phase == TIMED_FADING)
                 continue;
+            laser.track = address;
+            if (!timed_laser(session, data, &laser, failure))
+                return false;
         }
         memcpy(pos, data + LINE_ORIGIN, sizeof(pos));
         memcpy(&angle, data + LINE_ANGLE, sizeof(angle));
@@ -335,8 +367,14 @@ static bool lasers(const th11_session *session, th11_snapshot *out, th11_result 
             length < 0 || width < 0) {
             return invalid(failure, "Invalid TH11 line laser geometry");
         }
-        if (!append_laser(&out->lasers,
-                          (th11_laser){pos[0], pos[1], width, length, angle, vtable == TIMED_LINE_VTABLE, phase}))
+        laser.x = pos[0];
+        laser.y = pos[1];
+        laser.angle = angle;
+        laser.width = width;
+        laser.length = length;
+        laser.timed = vtable == TIMED_LINE_VTABLE;
+        laser.phase = phase;
+        if (!append_laser(&out->lasers, laser))
             return fail(failure, TH11_NO_MEMORY);
     }
     return true;

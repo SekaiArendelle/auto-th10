@@ -11,7 +11,8 @@ int main(void) {
     th11_enemy enemy = {1, 2, 40, 40, TH11_CONTACT_CIRCLE, 8, 0x80000000u, -1};
     th11_bullet bullet = {1, 2, 28, 28, -3, 4, true, 18};
     th11_item item = {4, 5, 99};
-    th11_laser lasers[] = {{0, 1, 56, 360, 0, true, 3}, {1, 2, 12, 8, 1, false, 0}};
+    th11_laser lasers[] = {{0, 1, 56, 360, 0, true, 3, 99, 7, 180, 20, 50, 8, 460, 16},
+                           {1, 2, 12, 8, 1, false, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
     const th11_snapshot sample = {.score = 42,
                                   .power = 25,
                                   .max_power = 80,
@@ -33,9 +34,10 @@ int main(void) {
     bool ok;
     Py_Initialize();
     actual = snapshot_value(&sample);
-    expected = Py_BuildValue("(iiiiiiii(iiiii)[(iiiiiiIi)][(iiiiiiOi)][(iii)][(iiiiii)(iiiiiO)])", 42, 25, 80, 20, 1, 2,
-                             576, 256, 4, 7, 6, 0, 1, 1, 2, 40, 40, 1, 8, 0x80000000u, -1, 1, 2, 28, 28, -3, 4, Py_True,
-                             18, 4, 5, 99, 0, 1, 56, 360, 0, 3, 1, 2, 12, 8, 1, Py_None);
+    expected =
+        Py_BuildValue("(iiiiiiii(iiiii)[(iiiiiiIi)][(iiiiiiOi)][(iii)][(iiiiiiiiiiiiii)(iiiiiO)])", 42, 25, 80, 20, 1,
+                      2, 576, 256, 4, 7, 6, 0, 1, 1, 2, 40, 40, 1, 8, 0x80000000u, -1, 1, 2, 28, 28, -3, 4, Py_True, 18,
+                      4, 5, 99, 0, 1, 56, 360, 0, 3, 99, 7, 180, 20, 50, 8, 460, 16, 1, 2, 12, 8, 1, Py_None);
     ok = actual && expected && PyObject_RichCompareBool(actual, expected, Py_EQ) == 1;
     Py_XDECREF(actual);
     Py_XDECREF(expected);

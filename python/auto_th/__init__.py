@@ -5,7 +5,7 @@ from enum import IntFlag, auto
 from typing import Protocol
 
 __all__ = [
-    "Action", "ContactEnemy", "EnemyBullet", "EnemyLaser", "Inventory", "Movement",
+    "Action", "ContactEnemy", "EnemyBullet", "EnemyLaser", "LaserSchedule", "Inventory", "Movement",
     "Observation", "Pickup", "PickupEffect", "Point", "Rect",
     "Frame", "GameEnv", "Transition",
 ]
@@ -54,9 +54,27 @@ class EnemyBullet(Rect):
 
 
 @dataclass(frozen=True, slots=True)
+class LaserSchedule:
+    """Frame offsets relative to the observation; contact in [start, end).
+
+    Negative start means widening began in the past. Track identifies the
+    same segment across adjacent samples, not across lifetimes.
+    """
+
+    track: int
+    start: int
+    end: int
+    widening: int
+    full_width: float
+    growth: float
+    max_length: float
+
+
+@dataclass(frozen=True, slots=True)
 class EnemyLaser(Rect):
     radian: float
     active: bool = True  # False for visible warnings without a live collision test.
+    schedule: LaserSchedule | None = None
 
 
 class PickupEffect(IntFlag):

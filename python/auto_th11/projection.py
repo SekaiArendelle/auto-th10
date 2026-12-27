@@ -4,7 +4,8 @@ import math
 from ctypes import c_float
 
 from auto_th import (
-    ContactEnemy, EnemyBullet, EnemyLaser, Inventory, Movement, Observation, Pickup, PickupEffect, Point, Rect,
+    ContactEnemy, EnemyBullet, EnemyLaser, Inventory, LaserSchedule, Movement, Observation, Pickup,
+    PickupEffect, Point, Rect,
 )
 from .types import Beam, Snapshot, Target
 
@@ -41,18 +42,40 @@ def _enemy(target: Target) -> Rect:
             raise RuntimeError(f"Unknown TH11 contact kind: {target.contact_kind}")
 
 
-def _laser(beam: Beam) -> EnemyLaser:
-    # Keep growing beams and both tips even before the game's length threshold.
-    # Moving lines (0x425cc0) retain their full width as a conservative estimate.
-    width = beam.raw_width
-    if beam.phase is not None and width > 32:
+def _timed_width(width: float) -> float:
+    if width > 32:
         # 0x4272c0 subtracts (16 + w) / 3 before 0x432070 halves the width.
         # Match C float rounding and the policy's quarter-width convention.
         inset = c_float(c_float(16 + width).value / 3).value
         width = c_float(2 * (width - inset)).value
         if not math.isfinite(width):
             raise RuntimeError("Invalid TH11 timed laser width")
-    return EnemyLaser(beam.x, beam.y, width, beam.length, beam.angle, active=beam.phase != 3)
+    return width
+
+
+def _laser(beam: Beam) -> EnemyLaser:
+    # Preserve both tips and the full raw width of untimed moving lines.
+    width = beam.raw_width if beam.phase is None else _timed_width(beam.raw_width)
+    schedule = None
+    if (beam.track is not None and beam.phase in (2, 3, 4) and beam.timer >= 1
+            and min(beam.warning, beam.widening, beam.active_frames) >= 0 and beam.target_width > 0):
+        # 0x4272c0 tests the counter before increment. First visible frame
+        # of each phase has timer 1; the last warning has timer == warning.
+        # Phase 3 breaks after switching to 4, so even zero-duration
+        # widening keeps one contact frame before the phase 2 check.
+        widening = max(1, beam.widening)
+        start = 1 - beam.timer
+        if beam.phase == 3:
+            start += beam.warning
+        elif beam.phase == 2:
+            start -= widening
+        end = start + widening + beam.active_frames
+        if end > 0 and (start > 0) == (beam.phase == 3):
+            schedule = LaserSchedule(
+                beam.track, start, end, widening, _timed_width(beam.target_width),
+                max(0.0, beam.growth), max(beam.length, beam.max_length),
+            )
+    return EnemyLaser(beam.x, beam.y, width, beam.length, beam.angle, active=beam.phase != 3, schedule=schedule)
 
 
 def project(raw: Snapshot, lives: int) -> Observation:

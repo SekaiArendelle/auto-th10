@@ -4,7 +4,8 @@
 
 /* Model the 32-bit list independently of the host pointer size. */
 typedef struct {
-    unsigned char rows[2][96];
+    unsigned char rows[2][100];
+    unsigned char timing[28];
     unsigned char enemy[0x2678];
     unsigned char bullet[0x910];
     bool missing, broken;
@@ -56,6 +57,8 @@ bool th11_read_memory(const th11_session *session, uintptr_t at, void *out, size
         memcpy(out, &first, size);
     else if ((at == first || at == 0x3000) && size == sizeof(scene->rows[0]))
         memcpy(out, scene->rows[at != first], size);
+    else if (at == first + 0x460 && size == sizeof(scene->timing))
+        memcpy(out, scene->timing, size);
     else {
         *failure = (th11_result){.tag = TH11_WIN32_ERROR, .value.win32_error = ERROR_INVALID_ADDRESS};
         return false;
@@ -103,6 +106,10 @@ static int check(fixture *scene, th11_snapshot *s) {
     th11_snapshot_clear(s);
     CHECK(storage && s->enemies.data == storage && !s->enemies.size && !s->lasers.size);
     memcpy(scene->rows[0], &timed, sizeof(timed));
+    memcpy(scene->rows[0] + 0x18, &(int32_t){7}, 4);
+    memcpy(scene->rows[0] + 0x60, &(float){8}, 4);
+    memcpy(scene->timing, (float[]){460, 0, 16}, 12);
+    memcpy(scene->timing + 16, (int32_t[]){180, 20, 50}, 12);
     for (size_t i = 0; i < sizeof(shots); i++) {
         memcpy(scene->enemy + 0x25bc, flags + i, sizeof(flags[i]));
         memcpy(scene->enemy + 0x25ac, timers + i, sizeof(timers[i]));
@@ -130,6 +137,8 @@ static int check(fixture *scene, th11_snapshot *s) {
         CHECK(!s->lasers.data[s->lasers.size - 1].timed && s->lasers.data[s->lasers.size - 1].length == 128);
         if (i != 5) {
             const th11_laser *l = s->lasers.data;
+            CHECK(l->track && l->timer == 7 && l->warning == 180 && l->widening == 20 && l->active == 50);
+            CHECK(l->growth == 8 && l->max_length == 460 && l->target_width == 16);
             CHECK(l->timed && l->phase == phases[i] && l->width == widths[i] && l->length == 7.875f && l->x == -77 &&
                   l->y == 115);
         }

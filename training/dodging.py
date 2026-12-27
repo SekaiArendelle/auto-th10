@@ -17,6 +17,7 @@ import math
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from auto_th import (
     Action,
@@ -447,20 +448,90 @@ def boxes_from(
 
 
 # Origin, unit axis, length, half width and signed speed along the axis.
-Beam = tuple[float, float, float, float, float, float, float]
+Segment = tuple[float, float, float, float, float, float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduledBeam:
+    first: int
+    segments: tuple[Segment, ...]
+
+
+Beam = Segment | ScheduledBeam
+
+
+def _scheduled(
+    laser: EnemyLaser, prior: EnemyLaser | None, elapsed: int, horizon: int,
+    player: Point, reach: float,
+) -> ScheduledBeam | None:
+    """Sample the live portion once, shared by all candidate walks."""
+    plan = laser.schedule
+    assert plan is not None
+    first, stop = max(1, plan.start), min(horizon + 1, plan.end)
+    if first >= stop:
+        return None
+    dx = dy = spin = 0.0
+    # Timing continuity rejects recycled slots. Scripts can change the angle
+    # directly, even when the native angular velocity is zero.
+    if (elapsed > 0 and prior and prior.schedule
+            and prior.schedule.end - elapsed == plan.end
+            and prior.schedule.start - elapsed == plan.start):
+        dx, dy = (laser.x - prior.x) / elapsed, (laser.y - prior.y) / elapsed
+        spin = math.remainder(laser.radian - prior.radian, math.tau) / elapsed
+    ux, uy = math.cos(laser.radian), math.sin(laser.radian)
+    rx, ry = player.x - laser.x, player.y - laser.y
+    # At most length * |delta angle| of transverse travel, even across +/-pi.
+    sweep = (math.hypot(dx, dy) + abs(spin) * plan.max_length) * (stop - 1)
+    if abs(rx * uy - ry * ux) > reach + sweep + max(laser.width, plan.full_width) / 4:
+        return None
+    segments = []
+    for frame in range(first, stop):
+        if spin:
+            angle = laser.radian + spin * frame
+            ux, uy = math.cos(angle), math.sin(angle)
+        age = frame - plan.start
+        width = plan.full_width
+        if age < plan.widening:
+            # The transition itself retains the warning width. Linear growth
+            # of projected width is conservative for the wide-beam inset.
+            width = laser.width if not age else width * age / plan.widening
+        length = min(plan.max_length, laser.height + plan.growth * frame)
+        segments.append((laser.x + dx * frame, laser.y + dy * frame, ux, uy, length, width / 4, 0.0))
+    return ScheduledBeam(first, tuple(segments))
+
+
+def beam_hit(beams: Sequence[Beam], x: float, y: float, frame: int, margin: float) -> bool:
+    for beam in beams:
+        if isinstance(beam, ScheduledBeam):
+            offset = frame - beam.first
+            if not 0 <= offset < len(beam.segments):
+                continue
+            beam = beam.segments[offset]
+        bx, by, ux, uy, length, width, speed = beam
+        rx, ry = x - bx, y - by
+        if (abs(rx * uy - ry * ux) <= width + margin
+                and -margin <= rx * ux + ry * uy - speed * frame <= length + margin):
+            return True
+    return False
 
 
 def laser_paths(
     snapshot: Observation, previous: Sequence[EnemyLaser], elapsed: int, horizon: int, margin: float,
     *, drift_speed: float = 0.0,
 ) -> tuple[Beam, ...]:
-    """Track unambiguous translating segments; rotating or new beams stay static."""
+    """Forecast scheduled segments; infer axial translation for anonymous lines."""
+    tracked = {laser.schedule.track: laser for laser in previous if laser.schedule}
     old = {laser.radian: laser for laser in previous if laser.active}
     prior_counts = Counter(laser.radian for laser in previous if laser.active)
     counts = Counter(laser.radian for laser in snapshot.enemy_lasers if laser.active)
     paths = []
     reach = (snapshot.movement.normal_speed + drift_speed) * horizon + margin
     for laser in snapshot.enemy_lasers:
+        if laser.schedule:
+            path = _scheduled(laser, tracked.get(laser.schedule.track), elapsed, horizon, snapshot.player, reach)
+            if path:
+                paths.append(path)
+            continue
         if not laser.active:
             continue
         ux, uy = math.cos(laser.radian), math.sin(laser.radian)
@@ -533,12 +604,8 @@ def survival(
                 and (not circular or rx * rx + ry * ry <= half_width * half_width + margin * margin)
             ):
                 return frame, x, y
-        for bx, by, ux, uy, length, width, speed in beams:
-            rx, ry = x - bx, y - by
-            if abs(rx * uy - ry * ux) <= width + margin:
-                along = rx * ux + ry * uy - speed * (frame + elapsed)
-                if -margin <= along <= length + margin:
-                    return frame, x, y
+        if beams and beam_hit(beams, x, y, frame + elapsed, margin):
+            return frame, x, y
     return horizon + 1, x, y
 
 

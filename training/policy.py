@@ -262,7 +262,8 @@ class EvasivePolicy:
             frames <= self.horizon
             and not snapshot.inventory.can_request_bomb
             and self.margin > 2.0
-            and not any(beam.active for beam in snapshot.enemy_lasers)
+            and not any(beam.active or (beam.schedule and beam.schedule.start <= self.horizon)
+                        for beam in snapshot.enemy_lasers)
             and not any(body in boxes for body in bodies)
         ):
             tighter = self._escape(snapshot, boxes, 2.0, target, forecast)
