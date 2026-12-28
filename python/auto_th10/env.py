@@ -194,7 +194,7 @@ class Th10Env:
     def require_in_stage(self) -> None:
         """Raise NotInStage unless the game is in a running stage."""
         snapshot = self._look()
-        if snapshot is None or snapshot.game_over:
+        if snapshot is None or snapshot.game_over or snapshot.cleared:
             raise self._refuse()
         self._require_not_frozen()
 
@@ -238,7 +238,7 @@ class Th10Env:
             self.session.focus()
             self._leave_game_over()
             snapshot = self._look()
-        if snapshot is None or snapshot.game_over:
+        if snapshot is None or snapshot.game_over or snapshot.cleared:
             raise self._refuse()
         if self._stuck_frame_count() is not None:
             # The clock stopped, and of the three causes in the message below only
@@ -288,7 +288,7 @@ class Th10Env:
         self._steps += 1
         observation = Observation(snapshot=previous)
         next_observation = Observation(snapshot=snapshot)
-        if snapshot.game_over:
+        if snapshot.game_over or snapshot.cleared:
             self._phase = _Phase.ENDED
             self.session.set_input(Action.NONE)
         return Transition(
@@ -296,7 +296,8 @@ class Th10Env:
             action=applied_action,
             next_observation=next_observation,
             frames=frames,
-            terminated=snapshot.game_over,
+            terminated=snapshot.game_over or snapshot.cleared,
+            cleared=snapshot.cleared,
         )
 
     def pause(self) -> Observation:
@@ -536,7 +537,7 @@ class Th10Env:
                     )
             elif time.monotonic() >= frame_deadline:
                 snapshot = self._look()
-                if snapshot is not None and snapshot.game_over:
+                if snapshot is not None and (snapshot.game_over or snapshot.cleared):
                     return frames, snapshot
                 if self.session.scene() is not Scene.STAGE:
                     raise NotInStage(

@@ -157,7 +157,8 @@ typedef struct th10_snapshot {
     /** Remaining lives, not hit points: 2, 1, 0 while the run is alive and -1
      * once it is over. game_over repeats that -1 so callers need not know it. */
     int16_t lives;
-    uint8_t game_over; /**< set when the run is over, the same news as lives == -1 */
+    uint8_t game_over; /**< Set when lives == -1. */
+    uint8_t cleared; /**< Set after clearing the final stage of the current run. */
     th10_rect_array enemies; /**< every enemy the game is tracking */
     th10_enemy_bullet_array enemy_bullets; /**< every enemy bullet */
     th10_enemy_laser_array enemy_lasers; /**< every enemy laser */

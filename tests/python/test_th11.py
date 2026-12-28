@@ -237,6 +237,24 @@ class Th11Tests(unittest.TestCase):
                 wait.assert_called_once()
             self.assertEqual(transition.frames, 5)
 
+    def test_native_clear_ends_without_pausing_the_ending(self) -> None:
+        self.session.set_input.side_effect = self.apply
+        self.session.status.return_value = (10058, 3, 0, 3, 6)
+        with Th11Env() as env:
+            previous = env.reset()
+            self.session.set_input.reset_mock()
+            self.session.status.side_effect = [(10058, 0, 0, 3, 6), (10059, None, 0, 3, 6, True)]
+            transition = env.step(Action.SHOOT)
+            self.assertTrue(transition.terminated)
+            self.assertTrue(transition.cleared)
+            self.assertIs(transition.next_observation, previous)
+            self.assertEqual(transition.frames, 0)
+            with self.assertRaisesRegex(RuntimeError, "not running"):
+                env.step(Action.LEFT)
+        self.session.stop.assert_called_once()
+        self.assertNotIn(call(Action.ESCAPE), self.session.set_input.call_args_list)
+        self.session.set_input.assert_called_with(Action.NONE)
+
     def test_stage_clear_releases_keys_and_waits_for_next_stage(self) -> None:
         self.session.set_input.side_effect = self.apply
         self.session.status.return_value = (10058, 3, 0, 3, 1)

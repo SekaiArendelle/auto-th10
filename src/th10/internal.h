@@ -94,6 +94,8 @@ static const uintptr_t TH10_STAGE_FRAMES_ADDRESS = 0x00474C88u; /* advances whil
 static const uintptr_t TH10_SCORE_ADDRESS = 0x00474C44u;
 static const uintptr_t TH10_POWER_ADDRESS = 0x00474C48u;
 static const uintptr_t TH10_STAGE_BASE_ADDRESS = 0x00477834u;   /* null until a stage is loaded */
+/* TH10 1.00a: Ghidra traces the final-clear writes through this dialogue manager. */
+static const uintptr_t TH10_DIALOGUE_MANAGER_ADDRESS = 0x0047770Cu;
 static const uintptr_t TH10_ENEMY_MANAGER_ADDRESS = 0x00477704u;
 static const uintptr_t TH10_BULLET_MANAGER_ADDRESS = 0x004776F0u;
 static const uintptr_t TH10_BULLET_FLAGS_ADDRESS = 0x00477810u;

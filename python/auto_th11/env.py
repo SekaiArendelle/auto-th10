@@ -14,7 +14,7 @@ _DEFERRED_SETUP_FRAME = 30
 
 def _running_frame(session: _native.Session) -> Frame:
     state, frame = _sample(session)
-    if not state.playing and state.lives >= 0:
+    if not state.playing and state.lives >= 0 and not state.cleared:
         raise RuntimeError(f"Unexpected TH11 menu: {state}")
     return frame
 
@@ -106,6 +106,9 @@ class Th11Env:
     def stop(self) -> None:
         if self._closed:
             raise RuntimeError("TH11 environment closed")
+        self._detach(pause=True)
+
+    def _detach(self, *, pause: bool) -> None:
         previous = self._current
         self._current = None
         if self._detach_pending:
@@ -115,10 +118,11 @@ class Th11Env:
         elif self._attached:
             try:
                 self._session.set_input(Action.NONE)
-                state = status(self._session)
-                # Loading can look like gameplay, but Escape cannot pause it.
-                if state.playing and state.clock > 0:
-                    self._toggle(resume=False, previous=previous)
+                if pause:
+                    state = status(self._session)
+                    # Loading can look like gameplay, but Escape cannot pause it.
+                    if state.playing and state.clock > 0:
+                        self._toggle(resume=False, previous=previous)
             finally:
                 self._detach_pending = True
                 self._attached = False
@@ -154,6 +158,12 @@ class Th11Env:
                 raise TimeoutError(f"TH11 stage transition timed out after frame {clock}: {state}")
             time.sleep(0.003)
             state = status(self._session)
+
+    def _finish_clear(self, previous: Frame, action: Action, current: Frame) -> Transition[Frame]:
+        elapsed = max(0, current.clock - previous.clock)
+        self.frames += elapsed
+        self._detach(pause=False)
+        return Transition(previous, action, current, elapsed, terminated=True, cleared=True)
 
     def step(self, action: Action) -> Transition[Frame]:
         previous = self._current
@@ -191,6 +201,14 @@ class Th11Env:
                         state = status(session)
                 finally:
                     session.set_input(Action.NONE)
+            if state.cleared:
+                # The clear flag and score precede scene teardown. If the
+                # managers vanish while sampling, retain the last frame.
+                try:
+                    current = _running_frame(session) if state.menu is not None else previous
+                except _Loading:
+                    current = previous
+                return self._finish_clear(previous, applied, current)
             if state.menu and state.lives >= 0:
                 raise RuntimeError(f"Unexpected TH11 menu: {state}")
             if state.menu is None or state.stage != previous.stage or state.clock < latest:
@@ -204,6 +222,8 @@ class Th11Env:
                 else:
                     if current.stage != previous.stage or current.clock < state.clock:
                         current = self._next_stage(previous.stage, state.clock, status(session))
+            if current.cleared:
+                return self._finish_clear(previous, applied, current)
             # Match TH10: loading time contributes no simulated frames.
             elapsed = current.clock if current.stage != previous.stage else current.clock - previous.clock
             self.frames += elapsed

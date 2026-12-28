@@ -536,6 +536,7 @@ static PyObject *session_snapshot(py_th10_session *self, PyObject *ignored) {
         dict_set_owned(result, "power", PyLong_FromUnsignedLong(self->snapshot.power)) < 0 ||
         dict_set_owned(result, "lives", PyLong_FromLong(self->snapshot.lives)) < 0 ||
         dict_set_owned(result, "game_over", PyBool_FromLong(self->snapshot.game_over)) < 0 ||
+        dict_set_owned(result, "cleared", PyBool_FromLong(self->snapshot.cleared)) < 0 ||
         dict_set_owned(result, "enemies",
                        build_rects(self->snapshot.enemies.data, self->snapshot.enemies.size)) < 0 ||
         dict_set_owned(result, "enemy_bullets",

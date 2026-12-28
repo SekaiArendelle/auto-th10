@@ -111,8 +111,10 @@ static PyObject *session_status(py_th11_session *self, PyObject *ignored) {
     if (!success(th11_read_status(self->session, &state)))
         return NULL;
     if (!state.loaded)
-        return Py_BuildValue("(iOiii)", state.clock, Py_None, 0, state.lives, state.stage);
-    return Py_BuildValue("(iiiii)", state.clock, state.menu, state.cursor, state.lives, state.stage);
+        return Py_BuildValue("(iOiiiO)", state.clock, Py_None, 0, state.lives, state.stage,
+                             state.cleared ? Py_True : Py_False);
+    return Py_BuildValue("(iiiiiO)", state.clock, state.menu, state.cursor, state.lives, state.stage,
+                         state.cleared ? Py_True : Py_False);
 }
 
 static PyObject *snapshot_value(const th11_snapshot *s) {

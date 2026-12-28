@@ -163,6 +163,7 @@ class Transition[F: Frame]:
     next_observation: F
     frames: int
     terminated: bool
+    cleared: bool = False
 
 
 class GameEnv[F: Frame, T: Transition = Transition[F]](Protocol):

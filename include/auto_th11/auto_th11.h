@@ -58,6 +58,7 @@ typedef struct {
     bool loaded; /**< Both menu and player exist. */
     int menu; /**< Only when loaded: 0 playing, 3 paused. */
     int cursor; /**< Zero-based menu row when loaded. */
+    bool cleared; /**< Set after clearing the final stage of the current run. */
 } th11_status;
 
 /** @brief Player contact is independent of the target for player shots. */
