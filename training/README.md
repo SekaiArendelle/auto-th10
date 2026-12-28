@@ -291,7 +291,7 @@ clock; it measures neither end-to-end frame time nor survival.
 
 ## Running the agent
 
-All four entry points require `--game`. Scripted play accepts `th10` or `th11`;
+All four entry points require `--game`. Scripted play accepts `th10`, `th11`, or `th15`;
 collection, training and model evaluation currently accept only `th10`.
 
 For TH10, start a [verified executable](../README.md#manual-testing) and enter
@@ -322,7 +322,27 @@ without an actual hit. This trades advance protection for economy: a stall
 that skips the entire rescue window can still cost a life. TH10 does not
 expose this window and keeps predictive bombing.
 
-For either game, add `--trace PATH` to scripted play to create a **new** local
+For experimental TH15 scripted play, use the verified windowed 1.00b executable
+in Easy Pointdevice. Enter a stage manually and pause with **Return to Game**
+selected. Leave the window unminimized; it need not have focus. Run only one
+controller, on its starting thread, and do not force-kill it. The evaluator uses
+the [TH15 background backend](../README.md#manual-testing) and the unchanged
+shared evasive policy:
+
+```powershell
+pixi run python -m training.evaluate --game th15 --policy evasive --max-steps 900 --trace runs/play15.jsonl
+```
+
+This runs one attempt within the current stage. It does not confirm chapter
+retries. When the game naturally loads the next stage, the evaluator pauses
+there and reports `clear`; a chapter failure is reported as `game_over`. Use a
+step limit for bounded runs. On exit, the backend releases keys and attempts
+to pause if gameplay is still running in the expected stage. Movement constants
+are calibrated to the tested shot type, not automatically selected by character.
+The adapter keeps contact-only bodies as hazards; the shared policy can also
+consider those bodies when aiming.
+
+For any supported game, add `--trace PATH` to scripted play to create a **new** local
 JSONL file (existing files are never overwritten). Tracing is off by default.
 Inspect event windows offline without opening a game:
 

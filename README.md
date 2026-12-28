@@ -2,7 +2,8 @@
 
 [![CI](https://github.com/SekaiArendelle/auto-th10/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SekaiArendelle/auto-th10/actions/workflows/ci.yml)
 
-Win32 observation and control for TH10 (東方風神録) and experimental TH11 (東方地霊殿).
+Win32 observation and control for TH10 (東方風神録), experimental TH11 (東方地霊殿),
+and experimental TH15 (東方紺珠伝).
 Each game has an independent C17 library and CPython extension. The Python adapters
 project native frames into the shared `auto_th.Observation` used by scripted policies.
 
@@ -11,20 +12,23 @@ project native frames into the shared `auto_th.Observation` used by scripted pol
 ```text
 include/auto_th10/  Public TH10 C API (th10_core)
 include/auto_th11/  Public TH11 C API (th11_core)
+include/auto_th15/  Experimental TH15 C API (th15_core)
 src/th10/           TH10 process, memory, state and input
 src/th11/           TH11 process, memory, state and input
-src/common/         Private storage helpers, not a cross-game API
+src/th15/           TH15 stage sampling and Win32 input
+src/common/         Private storage and verified window helpers, not a cross-game API
 python/auto_th10/   TH10 binding and environment
 python/auto_th11/   TH11 binding, native records, projection and environment
+python/auto_th15/   TH15 binding, projection and background environment
 python/auto_th/     Shared policy types and environment protocol
 training/           Data collection, training, and evaluation entry points
 tests/              C and Python tests
 ```
 
-C clients include [auto_th10.h](include/auto_th10/auto_th10.h) or
-[auto_th11.h](include/auto_th11/auto_th11.h) and link only the matching target.
-Neither library requires Python. See [C-only builds](tests/README.md) and
-[scripted TH11 play](training/README.md#running-the-agent).
+C clients include [auto_th10.h](include/auto_th10/auto_th10.h),
+[auto_th11.h](include/auto_th11/auto_th11.h) or [auto_th15.h](include/auto_th15/auto_th15.h)
+and link only the matching target. No C library requires Python. See [C-only builds](tests/README.md) and
+[scripted play](training/README.md#running-the-agent).
 
 ## Building
 
@@ -59,7 +63,37 @@ pixi run build-release
 
 ## Manual Testing
 
-Build both drivers with `pixi run build`. For TH11 (windowed 1.00a, keyboard polling),
+Build the drivers with `pixi run build`. For TH15 (windowed 1.00b, verified on Easy Pointdevice):
+
+```powershell
+pixi run ctl15 state
+pixi run ctl15 snapshot
+pixi run ctl15 hold --background 25 right focus shoot
+```
+
+The first two commands are read-only. For the last, pause on **Return to Game**.
+With `--background` the game may be unfocused but must not be minimized. This
+uses the verified 1.00b game's own Win32 keyboard polling path and an attached
+thread queue, not desktop scan codes. It temporarily clears the DirectInput
+selector in the running process and restores it on orderly cleanup, without
+changing the executable or config. Do not force-kill the controller while it is
+active: cleanup cannot run. If cleanup fails with TH15 still running, close and
+reopen the game before attempting another background hold. Omit the option to
+use foreground scan codes instead;
+focus loss in that mode stops input and can prevent re-pausing. The driver resumes
+with Z, holds for 1–600 stage frames and requests pause with Escape. Timing can
+overshoot; the driver does not handle chapter retries.
+The CLI snapshot uses `th15_read_snapshot_with_items`; `th15_read_snapshot` skips
+the large item pool for frame loops. Snapshots report raw resources (lives are disabled in Pointdevice), player, aim
+targets, enemy contact candidates, enemy bullets, laser hit rectangles and active drops.
+Laser geometry excludes warning-only or inactive objects and player hit extents.
+Circular contact dimensions are available; oriented-box rotation and custom contact
+geometry are not resolved. The bullet-side
+hit-test flag distinguishes protected spawning bullets from those that can test for
+a hit; it does not account for player immunity. For Python scripted play with the
+same background backend, see [Running the agent](training/README.md#running-the-agent).
+
+For TH11 (windowed 1.00a, keyboard polling),
 use `pixi run ctl11` to run `build/dev/th11ctl.exe`:
 
 ```powershell

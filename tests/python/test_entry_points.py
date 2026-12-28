@@ -151,6 +151,18 @@ class EvaluateTests(unittest.TestCase):
         constructor.assert_called_once_with()
         self.assertIs(run.call_args.args[0], constructor.return_value.__enter__.return_value)
 
+    def test_th15_uses_default_evasive_policy_for_one_attempt(self) -> None:
+        with mock.patch.object(games, "Th15Env") as constructor, mock.patch.object(evaluate, "run_episodes") as run:
+            with self.assertRaises(ValueError):
+                games.make_environment("th15", 2)
+            evaluate.main(["--game", "th15"])
+        constructor.assert_called_once_with()
+        env, policy, episodes = run.call_args.args
+        self.assertIs(env, constructor.return_value.__enter__.return_value)
+        self.assertIsInstance(policy, EvasivePolicy)
+        self.assertEqual(policy.bomb_frames, EvasivePolicy().bomb_frames)
+        self.assertEqual(episodes, 1)
+
     def test_collect_rejects_th11_before_opening_an_environment(self) -> None:
         with (
             mock.patch.object(games, "Th10Env") as constructor,

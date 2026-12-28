@@ -1,0 +1,116 @@
+"""Sample a TH15 frame and project native geometry for the shared policy."""
+
+from dataclasses import dataclass
+
+from auto_th import (
+    ContactEnemy, EnemyBullet, EnemyLaser, Inventory, Movement, Observation, Pickup, PickupEffect, Point, Rect,
+)
+
+from . import _native
+
+
+@dataclass(frozen=True, slots=True)
+class Status:
+    clock: int
+    stage: int
+    chapter: int
+    difficulty: int
+    mode: int
+    loaded: bool
+    menu: int
+    page: int
+    cursor: int
+
+    @property
+    def supported(self) -> bool:
+        return self.loaded and 1 <= self.stage <= 6 and self.difficulty == 0 and self.mode == 0x100
+
+    @property
+    def playing(self) -> bool:
+        return self.supported and self.menu == 0 and self.clock > 0
+
+    @property
+    def resumable(self) -> bool:
+        return self.supported and (self.menu, self.page, self.cursor) == (1, 6, 0)
+
+    @property
+    def failed(self) -> bool:
+        # The failed chapter freezes before its interactive retry page appears.
+        return self.supported and self.menu == 2 and self.page in (2, 6)
+
+
+@dataclass(frozen=True, slots=True)
+class Frame:
+    state: Status
+    view: Observation
+
+    @property
+    def score(self) -> int:
+        return self.view.score
+
+    def to_observation(self) -> Observation:
+        return self.view
+
+
+# Logical boundaries and axis speeds for the tested Easy Pointdevice shot.
+_MOVEMENT = Movement(4.5, 2.0, 184, 32, 432)
+_EFFECTS = {1: PickupEffect.POWER, 2: PickupEffect.SCORE, 3: PickupEffect.POWER}
+
+
+def status(session: _native.Session) -> Status:
+    return Status(*session.status())
+
+
+def sample(session: _native.Session) -> Frame:
+    for _ in range(4):
+        before = status(session)
+        if not (before.playing or before.resumable or before.failed):
+            raise RuntimeError(f"Cannot sample TH15 in this scene: {before}")
+        raw = session.snapshot()
+        if status(session) == before:
+            return Frame(before, project(raw))
+    raise RuntimeError("TH15 changed frames during every snapshot")
+
+
+type Snapshot = tuple[
+    int, int, int, int, int, float, float,
+    tuple[tuple[float, float, int], ...],
+    tuple[tuple[float, float, float, float, int], ...],
+    tuple[tuple[float, float, float, float, float, float, int, bool], ...],
+    tuple[tuple[float, float, float, float, float, int, int], ...],
+    tuple[tuple[float, float, int, int], ...],
+]
+
+
+def project(raw: Snapshot) -> Observation:
+    score, power, maximum, lives, bombs, x, y, targets, contacts, bullets, lasers, items = raw
+    enemies: list[Rect] = []
+    contact_positions: set[tuple[float, float]] = set()
+    # The shared policy uses the same entries for aim and contact. Keep
+    # contact-only bodies as hazards even though they can also attract aim.
+    for cx, cy, width, height, shape in contacts:
+        if shape == 0:
+            contact_positions.add((cx, cy))
+            enemies.append(ContactEnemy(cx, cy, width, height, width / 2))
+        elif shape == 1:
+            # Unknown rotation: enclose the native box by a circle.
+            contact_positions.add((cx, cy))
+            enemies.append(ContactEnemy(cx, cy, width, height, (width**2 + height**2)**0.5 / 2))
+        # Custom callbacks expose no geometry; retain only verified aim points below.
+    enemies.extend(ContactEnemy(tx, ty, 0, 0, None) for tx, ty, _ in targets if (tx, ty) not in contact_positions)
+    return Observation(
+        player=Point(x, y),
+        inventory=Inventory(lives, power / 100, maximum / 100, bombs),
+        score=score * 10,
+        enemies=tuple(enemies),
+        enemy_bullets=tuple(
+            EnemyBullet(bx, by, w * 2 if flags & 0x10 else w, w * 2 if flags & 0x10 else h,
+                        dx, dy, bool(flags & 0x10))
+            for bx, by, w, h, dx, dy, flags, enabled in bullets if enabled
+        ),
+        # The current policy uses a quarter-width on each side of the axis.
+        enemy_lasers=tuple(EnemyLaser(lx, ly, width * 2, length, angle)
+                           for lx, ly, width, length, angle, _, _ in lasers),
+        pickups=tuple(Pickup(ix, iy, _EFFECTS.get(kind, PickupEffect.NONE)) for ix, iy, kind, _ in items),
+        movement=_MOVEMENT,
+    )
