@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from auto_th10 import Action, Th10Env, Transition
+from auto_th10 import Action, NotInStage, Th10Env, Transition
 from fakes import FakeSession, make_environment, make_snapshot
 from training.loop import run_episode, run_episodes
 from training.policy import EvasivePolicy, FixedPolicy
@@ -20,6 +20,16 @@ class RunEpisodeTests(unittest.TestCase):
         env = build_env(make_snapshot(power=21), make_snapshot(power=1))
         result = run_episode(env, FixedPolicy(), max_steps=1, reward_fn=power_delta)
         self.assertEqual(result.total_reward, -20.0)
+
+    def test_story_clear_from_a_manually_entered_stage(self) -> None:
+        session = FakeSession(snapshots=(make_snapshot(score=5), make_snapshot(score=123, cleared=True)))
+        env = make_environment(session)
+        result = run_episode(env, FixedPolicy([Action.SHOOT]))
+        self.assertEqual(result.ending, "clear")
+        self.assertEqual(result.score, 123)
+        self.assertEqual(session.inputs[-1], Action.NONE)
+        with self.assertRaises(NotInStage):
+            env.step(Action.LEFT)
 
     def test_runs_until_the_run_is_over(self) -> None:
         env = build_env(

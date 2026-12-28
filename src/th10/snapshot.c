@@ -21,6 +21,10 @@ enum {
     STAGE_PLAYER_X = 0x3C0u,
     STAGE_PLAYER_Y = 0x3C4u,
 
+    /* TH10 1.00a final story and Extra handlers at 0x416C69 and 0x416DF6. */
+    DIALOGUE_FLAGS = 0x9EB4u,
+    DIALOGUE_GAME_CLEAR = 0x20u,
+
     /* The enemy manager points at a linked list; each node holds the object
      * pointer and the next node, and the object is offset by a fixed amount
      * before its flags and rectangle become readable. */
@@ -116,6 +120,7 @@ void th10_snapshot_clear(th10_snapshot *snapshot) {
     snapshot->power = 0;
     snapshot->lives = 0;
     snapshot->game_over = 0;
+    snapshot->cleared = 0;
     snapshot->enemies.size = 0;
     snapshot->enemy_bullets.size = 0;
     snapshot->enemy_lasers.size = 0;
@@ -328,6 +333,7 @@ static th10_snapshot_result read_resources(th10_session *session, th10_snapshot 
 
 th10_snapshot_result th10_read_snapshot(th10_session *session, th10_snapshot *snapshot) {
     th10_snapshot_result result;
+    uint32_t dialogue, flags = 0;
 
     if (session == NULL || snapshot == NULL) {
         return (th10_snapshot_result){.tag = TH10_SNAPSHOT_INVALID_ARGUMENT};
@@ -335,10 +341,13 @@ th10_snapshot_result th10_read_snapshot(th10_session *session, th10_snapshot *sn
     th10_snapshot_clear(snapshot);
     if (!READ_VALUE(session, TH10_SCORE_ADDRESS, snapshot->score, result) ||
         !READ_VALUE(session, TH10_POWER_ADDRESS, snapshot->power, result) ||
-        !READ_VALUE(session, TH10_LIVES_ADDRESS, snapshot->lives, result)) {
+        !READ_VALUE(session, TH10_LIVES_ADDRESS, snapshot->lives, result) ||
+        !READ_VALUE(session, TH10_DIALOGUE_MANAGER_ADDRESS, dialogue, result) ||
+        (dialogue && !READ_VALUE(session, dialogue + DIALOGUE_FLAGS, flags, result))) {
         return result;
     }
     snapshot->game_over = snapshot->lives == -1;
+    snapshot->cleared = !snapshot->game_over && (flags & DIALOGUE_GAME_CLEAR) != 0;
 
     result = read_player(session, snapshot);
     if (result.tag != TH10_SNAPSHOT_SUCCESS) return result;

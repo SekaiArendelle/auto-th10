@@ -47,6 +47,10 @@ enum {
     BOMB_MANAGER = 0x4a8d64,
     BOMB_ACTIVE = 0x3c,
     DIALOGUE_MANAGER = 0x4a8d84,
+    /* TH11 1.00a final-clear writes at 0x41ebe0 and 0x41ed0a. Live stage 6
+     * reached flags 0x236 (frame 37619) before the manager was unloaded. */
+    DIALOGUE_FLAGS = 0x4420,
+    DIALOGUE_GAME_CLEAR = 0x20,
     NORMAL_BLOCK = 0x4438,
     /* 0x41288a walks nodes (object, next). Matched stage 1 sprites and
      * excluded the invisible controller at (0,0), flags 0x1020. */
@@ -176,7 +180,7 @@ th11_result th11_keyboard_state(const th11_session *session, bool *polling) {
 }
 
 th11_result th11_read_status(const th11_session *session, th11_status *out) {
-    uint32_t menu, player;
+    uint32_t menu, player, dialogue, flags = 0;
     th11_status state = {0};
     th11_result result = {.tag = TH11_OK};
     th11_result *failure = &result;
@@ -185,10 +189,12 @@ th11_result th11_read_status(const th11_session *session, th11_status *out) {
     if (!out)
         return (th11_result){.tag = TH11_INVALID_ARGUMENT};
     if (!READ(STAGE_NUMBER, state.stage) || !READ(CLOCK_FRAME, state.clock) || !READ(LIVES, state.lives) ||
-        !READ(PLAYER, player) || !READ(MENU, menu))
+        !READ(PLAYER, player) || !READ(MENU, menu) || !READ(DIALOGUE_MANAGER, dialogue) ||
+        (dialogue && !READ(dialogue + DIALOGUE_FLAGS, flags)))
         return result;
     /* Absent scene objects mean loading, not gameplay (menu 0). */
     state.loaded = player && menu;
+    state.cleared = state.lives >= 0 && (flags & DIALOGUE_GAME_CLEAR) != 0;
     if (state.loaded && (!READ(menu + MENU_STATE, state.menu) || !READ(menu + CURSOR, state.cursor)))
         return result;
     *out = state;

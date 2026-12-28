@@ -372,8 +372,9 @@ static void print_snapshot_human(const th10_snapshot *snapshot, bool verbose) {
 
     printf("player=");
     print_point(&snapshot->player);
-    printf(" score=%lu power=%u lives=%d game_over=%s\n", (unsigned long)snapshot->score,
-           (unsigned)snapshot->power, (int)snapshot->lives, snapshot->game_over ? "yes" : "no");
+    printf(" score=%lu power=%u lives=%d game_over=%s cleared=%s\n", (unsigned long)snapshot->score,
+           (unsigned)snapshot->power, (int)snapshot->lives, snapshot->game_over ? "yes" : "no",
+           snapshot->cleared ? "yes" : "no");
     printf("  enemies=%zu enemy_bullets=%zu enemy_lasers=%zu resources=%zu\n",
            snapshot->enemies.size, snapshot->enemy_bullets.size, snapshot->enemy_lasers.size,
            snapshot->resources.size);
@@ -408,9 +409,10 @@ static void print_snapshot_human(const th10_snapshot *snapshot, bool verbose) {
 static void print_snapshot_json(const th10_snapshot *snapshot) {
     size_t index;
 
-    printf("{\"player\":[%.9g,%.9g],\"score\":%lu,\"power\":%u,\"lives\":%d,\"game_over\":%s,",
+    printf("{\"player\":[%.9g,%.9g],\"score\":%lu,\"power\":%u,\"lives\":%d,\"game_over\":%s,\"cleared\":%s,",
            (double)snapshot->player.x, (double)snapshot->player.y, (unsigned long)snapshot->score,
-           (unsigned)snapshot->power, (int)snapshot->lives, snapshot->game_over ? "true" : "false");
+           (unsigned)snapshot->power, (int)snapshot->lives, snapshot->game_over ? "true" : "false",
+           snapshot->cleared ? "true" : "false");
 
     fputs("\"enemies\":[", stdout);
     for (index = 0; index < snapshot->enemies.size; ++index) {

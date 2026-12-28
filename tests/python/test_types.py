@@ -12,6 +12,7 @@ class SnapshotTests(unittest.TestCase):
                 "power": 20,
                 "lives": 2,
                 "game_over": False,
+                "cleared": True,
                 "enemies": [(3.0, 4.0, 5.0, 6.0)],
                 "enemy_bullets": [(7.0, 8.0, 9.0, 10.0, 0.5, -0.5)],
                 "enemy_lasers": [(11.0, 12.0, 13.0, 14.0, 1.5)],
@@ -19,6 +20,7 @@ class SnapshotTests(unittest.TestCase):
             }
         )
 
+        self.assertTrue(snapshot.cleared)
         self.assertEqual(snapshot.player.x, 1.0)
         self.assertEqual(snapshot.enemies[0].width, 5.0)
         self.assertEqual(snapshot.enemy_bullets[0].dy, -0.5)

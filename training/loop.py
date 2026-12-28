@@ -41,7 +41,7 @@ class EpisodeResult:
     score: int
     total_reward: float
     ending: str
-    """'game_over' when the run ended, 'step_limit' when the cap was reached."""
+    """Episode outcome: 'clear', 'game_over', or 'step_limit'."""
 
 
 type StepHook[F: Frame] = Callable[[Step[F]], None]
@@ -84,6 +84,7 @@ def run_episode[F: Frame, T: Transition](
     first_frame = env.frames
     total_reward = 0.0
     terminated = False
+    ending = "step_limit"
     steps = 0
     timed = policy if isinstance(policy, _TimedPolicy) else None
     choose = timed.recommend if timed is not None else policy.decide
@@ -114,6 +115,7 @@ def run_episode[F: Frame, T: Transition](
                     )
                 )
             if terminated:
+                ending = "clear" if transition.cleared else "game_over"
                 break
     except BaseException:
         try:
@@ -132,7 +134,7 @@ def run_episode[F: Frame, T: Transition](
         frames=env.frames - first_frame,
         score=observation.score,
         total_reward=total_reward,
-        ending="game_over" if terminated else "step_limit",
+        ending=ending,
     )
 
 

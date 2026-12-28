@@ -9,6 +9,7 @@ typedef struct {
     unsigned char enemy[0x2678];
     unsigned char bullet[0x910];
     bool missing, broken;
+    uint32_t dialogue_flags;
 } fixture;
 
 bool th11_read_memory(const th11_session *session, uintptr_t at, void *out, size_t size, th11_result *failure) {
@@ -20,9 +21,15 @@ bool th11_read_memory(const th11_session *session, uintptr_t at, void *out, size
     }
     else if (at == 0x4a8eb0 && size == 4)
         memcpy(out, &manager, size);
+    else if (at == 0x4a8d84 && size == 4) {
+        const uint32_t dialogue = 0x30000;
+        memcpy(out, &dialogue, size);
+    }
+    else if (at == 0x34420 && size == 4)
+        memcpy(out, &scene->dialogue_flags, size);
     else if (at == 0x1004 || at == 0x1038 || at == 0x4a5734 || at == 0x4a5718 || at == 0x4a5728 || at == 0x1087c ||
              at == 0x10890 || at == 0x4a56e4 || at == 0x4a56e8 || at == 0x4a5748 || at == 0x4a574c || at == 0x10928 ||
-             at == 0x10948 || at == 0x18bb4 || at == 0x4a8d64 || at == 0x4a8d84)
+             at == 0x10948 || at == 0x18bb4 || at == 0x4a8d64 || at == 0x34438)
         memset(out, 0, size);
     else if ((at == 0x4a8d68 || at == 0x4a8e90) && size == 4) {
         uint32_t base = at == 0x4a8d68 ? 0x1000000 : 0x2000000;
@@ -98,7 +105,10 @@ static int check(fixture *scene, th11_snapshot *s) {
     memcpy(scene->rows[0] + 8, &next, sizeof(next));
     memcpy(scene->enemy + 0x110c, sizes, sizeof(sizes));
     memcpy(scene->bullet + 0x45c, hitbox, sizeof(hitbox));
-    CHECK(th11_read_status(&session, &status).tag == TH11_OK && status.loaded);
+    CHECK(th11_read_status(&session, &status).tag == TH11_OK && status.loaded && !status.cleared);
+    scene->dialogue_flags = 0x236;
+    CHECK(th11_read_status(&session, &status).tag == TH11_OK && status.cleared);
+    scene->dialogue_flags = 0;
     CHECK(th11_read_snapshot(&session, s).tag == TH11_OK);
     CHECK(s->lasers.size == 2 && !s->lasers.data[0].timed && s->lasers.data[0].angle == 3.125f);
     CHECK(s->items.size == 1 && s->items.data[0].kind == 9);

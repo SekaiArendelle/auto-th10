@@ -116,6 +116,8 @@ static bool sample(th11_session *session, th11_status *state, th11_snapshot *sna
 
 static void print_state(th11_status state) {
     printf("stage=%d clock=%d lives=%d loaded=%d", state.stage, state.clock, state.lives, state.loaded);
+    if (state.cleared)
+        printf(" cleared=1");
     if (state.loaded)
         printf(" menu=%d cursor=%d", state.menu, state.cursor);
     putchar('\n');

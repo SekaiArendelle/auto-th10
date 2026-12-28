@@ -20,6 +20,7 @@ class Frame:
     view: Observation
     stage: int
     raw: Snapshot | None = field(default=None, repr=False, compare=False)
+    cleared: bool = False
 
     def __getattribute__(self, name: str) -> object:
         value = object.__getattribute__(self, name)
@@ -82,10 +83,10 @@ def _sample(session: _native.Session) -> tuple[Status, Frame]:
         tuple(Beam(*row) for row in beams),
     )
     if not bullets:
-        return before, Frame(before.clock, project(raw, before.lives), before.stage, raw)
+        return before, Frame(before.clock, project(raw, before.lives), before.stage, raw, before.cleared)
     rows = tuple(bullets)
     projected = tuple(EnemyBullet(x, y, w, h, dx, dy, circle) for x, y, w, h, dx, dy, circle, _ in rows)
-    frame = Frame(before.clock, _project(raw, before.lives, projected), before.stage)
+    frame = Frame(before.clock, _project(raw, before.lives, projected), before.stage, cleared=before.cleared)
     object.__setattr__(frame, "raw", _Pending(raw, rows))
     return before, frame
 

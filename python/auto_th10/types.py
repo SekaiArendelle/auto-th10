@@ -92,6 +92,7 @@ class Snapshot:
     enemy_bullets: tuple[EnemyBullet, ...]
     enemy_lasers: tuple[EnemyLaser, ...]
     resources: tuple[Resource, ...]
+    cleared: bool = False
 
     @property
     def movement(self) -> Movement:
@@ -124,6 +125,7 @@ class Snapshot:
             power=int(value["power"]),
             lives=int(value["lives"]),
             game_over=bool(value["game_over"]),
+            cleared=bool(value["cleared"]),
             enemies=tuple(Rect(*map(float, item)) for item in value["enemies"]),
             enemy_bullets=tuple(EnemyBullet(*map(float, item)) for item in value["enemy_bullets"]),
             enemy_lasers=tuple(EnemyLaser(*map(float, item)) for item in value["enemy_lasers"]),

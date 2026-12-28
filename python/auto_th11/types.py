@@ -10,14 +10,15 @@ class Status(NamedTuple):
     cursor: int
     lives: int
     stage: int
+    cleared: bool = False
 
     @property
     def playing(self) -> bool:
-        return self.menu == 0 and self.lives >= 0
+        return self.menu == 0 and self.lives >= 0 and not self.cleared
 
     @property
     def resumable(self) -> bool:
-        return self.menu == 3 and self.cursor == 0 and self.lives >= 0
+        return self.menu == 3 and self.cursor == 0 and self.lives >= 0 and not self.cleared
 
 
 @dataclass(frozen=True, slots=True)
