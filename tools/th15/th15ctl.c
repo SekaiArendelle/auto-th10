@@ -83,7 +83,8 @@ static bool parse_hold(int argc, char **argv, int *steps, unsigned *mask) {
 }
 
 static bool supported(th15_status state) {
-    return state.loaded && state.difficulty == 0 && state.mode == 0x100 && state.stage >= 1 && state.stage <= 6;
+    return state.loaded && state.difficulty >= 0 && state.difficulty <= 3 && state.mode == 0x100 && state.stage >= 1 &&
+           state.stage <= 6;
 }
 
 static bool playing(th15_status state) {
@@ -160,7 +161,7 @@ static bool hold(th15_session *session, th15_snapshot *snapshot, int steps, unsi
     ULONGLONG deadline;
     bool ok;
     if (!sample(session, &state, snapshot, false) || !resumable(state))
-        return fail("Pause TH15 Easy Pointdevice on Return to Game before starting");
+        return fail("Pause TH15 Pointdevice (Easy-Lunatic) on Return to Game before starting");
     if (!success(background ? th15_start_background(session) : th15_start(session)))
         return false;
     ok = toggle(session, state, true) && sample(session, &current, snapshot, false);
@@ -198,7 +199,7 @@ static bool hold(th15_session *session, th15_snapshot *snapshot, int steps, unsi
 int main(int argc, char **argv) {
     const char *usage =
         "Usage: th15ctl state | snapshot | hold [--background] STEPS KEY [KEY ...]\n"
-        "  STEPS: 1..600 stage frames, Easy Pointdevice, paused on Return to Game\n"
+        "  STEPS: 1..600 stage frames, Pointdevice (Easy-Lunatic), paused on Return to Game\n"
         "  KEY: left right up down shoot focus bomb\n";
     th15_session *session = NULL;
     th15_snapshot snapshot;

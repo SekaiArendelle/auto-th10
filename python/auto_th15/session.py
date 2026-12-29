@@ -24,7 +24,7 @@ class Status:
 
     @property
     def supported(self) -> bool:
-        return self.loaded and 1 <= self.stage <= 6 and self.difficulty == 0 and self.mode == 0x100
+        return self.loaded and 1 <= self.stage <= 6 and 0 <= self.difficulty <= 3 and self.mode == 0x100
 
     @property
     def playing(self) -> bool:

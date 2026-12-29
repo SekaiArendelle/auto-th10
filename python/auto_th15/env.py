@@ -1,4 +1,4 @@
-"""Drive one manually started TH15 Easy Pointdevice attempt in the background."""
+"""Drive one manually started TH15 Pointdevice attempt in the background."""
 
 import time
 from collections.abc import Iterator
@@ -88,7 +88,9 @@ class Th15Env:
             raise RuntimeError("TH15 environment closed or already active")
         initial = status(self._session)
         if not initial.resumable:
-            raise RuntimeError("Pause TH15 Easy Pointdevice on Return to Game before starting")
+            raise RuntimeError(
+                f"Pause TH15 Pointdevice (Easy-Lunatic) on Return to Game before starting: {initial}"
+            )
         try:
             self._session.start()
             self._attached = True

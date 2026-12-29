@@ -342,7 +342,9 @@ that skips the entire rescue window can still cost a life. TH10 does not
 expose this window and keeps predictive bombing.
 
 For experimental TH15 scripted play, use the verified windowed 1.00b executable
-in Easy Pointdevice. Enter a stage manually and pause with **Return to Game**
+in Pointdevice mode on Easy, Normal, Hard or Lunatic. Difficulty is read from the
+game; no command-line difficulty option is needed. Legacy and Extra remain unsupported.
+Enter a stage manually and pause with **Return to Game**
 selected. Leave the window unminimized; it need not have focus. Run only one
 controller, on its starting thread, and do not force-kill it. The evaluator uses
 the [TH15 background backend](../README.md#manual-testing) and the unchanged
@@ -430,7 +432,9 @@ new stage, since deferred setup can reset the clock a second time. Only the
 final stage clock contributes to the transition's frame count.
 A limited run requests pause on exit; if control is lost, check the game before
 retrying. There is no foreground fallback. One episode only; no menu restart.
-The smoke test covers Easy stage 1, not all enemy/item states or endings.
+Live smoke testing so far covers Easy stage 1, not higher difficulties or all
+enemy/item states and endings. Enabling other difficulties does not validate their
+patterns; use a bounded smoke run first.
 TH11 projects the moving and timed straight lasers observed in stage 3 at their
 current length. Timed widths above 32 are adjusted to preserve their larger
 collision half-width in the shared policy. Growing tips are included conservatively.

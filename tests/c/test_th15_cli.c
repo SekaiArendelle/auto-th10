@@ -96,7 +96,10 @@ int main(void) {
     session.state.mode = 0;
     CHECK(!hold(&session, &snapshot, 2, TH15_LEFT, false));
     session.state = paused;
-    session.state.difficulty = 1;
+    session.state.difficulty = -1;
+    CHECK(!hold(&session, &snapshot, 2, TH15_LEFT, false));
+    session.state = paused;
+    session.state.difficulty = 4;
     CHECK(!hold(&session, &snapshot, 2, TH15_LEFT, false));
     session.state = paused;
     session.state.page = 7;
@@ -105,7 +108,14 @@ int main(void) {
     session.state.cursor = 1;
     CHECK(!hold(&session, &snapshot, 2, TH15_LEFT, false));
     CHECK(!session.escapes && !session.presses);
-    session.state = paused;
+    for (int difficulty = 0; difficulty <= 3; ++difficulty) {
+        session = (th15_session){.state = paused};
+        session.state.difficulty = difficulty;
+        CHECK(hold(&session, &snapshot, 2, TH15_LEFT, true));
+        CHECK(session.background_starts == 1 && !session.foreground_starts);
+        CHECK(session.escapes == 1 && session.presses == 2 && !session.mask);
+    }
+    session = (th15_session){.state = paused};
     CHECK(hold(&session, &snapshot, 2, TH15_LEFT, true));
     CHECK(session.background_starts == 1 && !session.foreground_starts);
     CHECK(session.escapes == 1 && session.presses == 2 && !session.mask);

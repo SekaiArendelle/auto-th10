@@ -15,6 +15,33 @@ SNAPSHOT: session.Snapshot = (100, 125, 400, 2, 1, 0, 400, (), (), (), (), (), (
 
 
 class Th15ProjectionTests(unittest.TestCase):
+    def test_regular_difficulties_support_pause_play_and_chapter_failure(self) -> None:
+        for difficulty in range(4):
+            with self.subTest(difficulty=difficulty):
+                paused = replace(PAUSED, difficulty=difficulty)
+                playing = replace(PLAYING, difficulty=difficulty)
+                failed = replace(playing, menu=2, page=2)
+                self.assertTrue(paused.supported)
+                self.assertTrue(paused.resumable)
+                self.assertTrue(playing.playing)
+                self.assertTrue(failed.failed)
+                native = mock.Mock()
+                native.snapshot.return_value = SNAPSHOT
+                with mock.patch.object(session, "status", return_value=playing):
+                    self.assertEqual(session.sample(native).state, playing)
+
+    def test_unsupported_states_do_not_become_resumable(self) -> None:
+        for changes in (
+            {"difficulty": -1}, {"difficulty": 4}, {"mode": 0},
+            {"stage": 0}, {"stage": 7}, {"loaded": False},
+        ):
+            with self.subTest(changes=changes):
+                state = replace(PAUSED, **changes)
+                self.assertFalse(state.supported)
+                self.assertFalse(state.resumable)
+                self.assertFalse(replace(state, menu=0).playing)
+                self.assertFalse(replace(state, menu=2, page=2).failed)
+
     def test_native_geometry_and_resources(self) -> None:
         observation = session.project((
             *SNAPSHOT[:7],
@@ -172,6 +199,47 @@ class Th15EnvTests(unittest.TestCase):
         self.status.side_effect = None
         self.assertEqual(self.native.set_input.call_args_list, [mock.call(Action.SHOOT), mock.call(Action.NONE)])
         self.native.set_input.reset_mock()
+
+    def test_non_easy_resume_step_and_pause(self) -> None:
+        for difficulty in (1, 2, 3):
+            with self.subTest(difficulty=difficulty):
+                self.native.reset_mock()
+                paused = replace(PAUSED, difficulty=difficulty)
+                playing = replace(PLAYING, difficulty=difficulty)
+                after = replace(playing, clock=103)
+                self.status.side_effect = [
+                    paused, paused, playing, playing, after, after, after, replace(after, menu=1, page=6),
+                ]
+                self.sample.side_effect = [session.Frame(state, self.view) for state in (playing, after)]
+                with Th15Env() as game:
+                    self.assertEqual(game.reset().state, playing)
+                    result = game.step(Action.LEFT)
+                    self.assertEqual(result.next_observation.state, after)
+                    self.assertEqual(result.frames, 2)
+                    self.assertFalse(result.terminated)
+                self.assertEqual(self.native.set_input.call_args_list, [
+                    mock.call(Action.SHOOT), mock.call(Action.NONE),
+                    mock.call(Action.LEFT), mock.call(Action.NONE), mock.call(Action.NONE),
+                    mock.call(Action.ESCAPE), mock.call(Action.NONE),
+                ])
+                self.native.stop.assert_called_once_with()
+                self.native.close.assert_called_once_with()
+        self.status.side_effect = None
+        self.status.return_value = PAUSED
+
+    def test_unsupported_start_rejected_before_attaching_input(self) -> None:
+        for changes in (
+            {"difficulty": -1}, {"difficulty": 4}, {"mode": 0},
+            {"stage": 0}, {"stage": 7}, {"loaded": False}, {"cursor": 1}, {"page": 7},
+        ):
+            with self.subTest(changes=changes):
+                state = replace(PAUSED, **changes)
+                self.status.return_value = state
+                with self.assertRaisesRegex(RuntimeError, "Return to Game") as error:
+                    self.game.reset()
+                self.assertIn(str(state), str(error.exception))
+                self.native.start.assert_not_called()
+                self.native.set_input.assert_not_called()
 
     def test_resume_step_and_pause(self) -> None:
         self.start()

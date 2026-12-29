@@ -63,7 +63,7 @@ pixi run build-release
 
 ## Manual Testing
 
-Build the drivers with `pixi run build`. For TH15 (windowed 1.00b, verified on Easy Pointdevice):
+Build the drivers with `pixi run build`. For TH15 (windowed 1.00b, Pointdevice Easy-Lunatic; live verification on Easy only):
 
 ```powershell
 pixi run ctl15 state

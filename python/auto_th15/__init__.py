@@ -1,4 +1,4 @@
-"""Experimental TH15 Easy Pointdevice evaluation."""
+"""Experimental TH15 Pointdevice evaluation."""
 
 from .env import Th15Env
 
