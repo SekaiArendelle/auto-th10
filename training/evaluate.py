@@ -37,6 +37,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="decisions per episode; unlimited when omitted",
     )
     parser.add_argument("--trace", type=Path, help="write a new scripted play diagnostic JSONL file")
+    parser.add_argument(
+        "--trace-snapshots", type=int, metavar="CONTEXT",
+        help="include complete projected observations around critical events (0-120 decisions); requires --trace",
+    )
     parser.add_argument("--json", action="store_true", help="print one JSON object per line")
     return parser
 
@@ -50,13 +54,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(error))
     if args.max_steps is not None and args.max_steps < 1:
         parser.error("--max-steps must be positive")
+    if args.trace_snapshots is not None:
+        if args.trace is None or not 0 <= args.trace_snapshots <= 120:
+            parser.error("--trace-snapshots requires --trace and context between 0 and 120")
     # TH11 exposes the rescue window; wait for confirmation instead of
     # spending power on conservative collision predictions. TH10 doesn't.
-    policy = (
-        EvasivePolicy(bomb_frames=0)
-        if args.game == "th11" and args.policy == "evasive"
-        else POLICIES[args.policy]()
-    )
+    if args.game == "th11" and args.policy == "evasive":
+        policy = EvasivePolicy(bomb_frames=0)
+    elif args.game == "th10" and args.policy == "evasive":
+        policy = EvasivePolicy(confirm_power_bombs=True)
+    else:
+        policy = POLICIES[args.policy]()
     results: list[EpisodeResult] = []
 
     with ExitStack() as stack:
@@ -66,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
             stream = stack.enter_context(args.trace.open("x", encoding="utf-8"))
             if isinstance(policy, EvasivePolicy):
                 policy.trace_decisions = True
-            trace = PlayTrace(stream, args.game, policy)
+            trace = PlayTrace(stream, args.game, policy, snapshot_context=args.trace_snapshots)
 
         def finish(result: EpisodeResult) -> None:
             results.append(result)

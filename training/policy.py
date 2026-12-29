@@ -19,6 +19,7 @@ from typing import Protocol
 from auto_th import Action, EnemyLaser, Movement, Observation, Point, Rect
 
 from . import dodging
+from .bombing import BombStatus, PowerBombDelivery
 from .motion import STILL, MotionObserver
 from .shooting import shoot_action
 from .turns import edge_choice, turn_survivors
@@ -115,9 +116,14 @@ class EvasivePolicy:
     the invulnerability the game would report, because the snapshot carries no
     such flag yet.
 
-    It is still deliberately simple, and every number it uses is a keyword
-    argument: it is the deterministic baseline that plays a real stage, so a
-    model has something to beat, and it should be tunable against one.
+    With ``confirm_power_bombs``, a request instead starts bounded delivery:
+    power evidence starts the estimated cooldown, while an unconfirmed request
+    can be retried. This changes bomb delivery, not movement scoring. The fixed
+    pulse limits are controller heuristics in ``bombing.py``, not game mechanics.
+
+    It is still deliberately simple: it is the deterministic baseline that
+    plays a real stage, so a model has something to beat, and it should be tunable
+    against one.
     """
 
     def __init__(
@@ -136,6 +142,7 @@ class EvasivePolicy:
         resource_weight: float = 180.0,
         threat_weight: float = 80.0,
         incoming_weight: float = 70.0,
+        confirm_power_bombs: bool = False,
     ) -> None:
         if horizon < 1:
             raise ValueError("horizon must be positive")
@@ -159,6 +166,7 @@ class EvasivePolicy:
         self.threat_weight = threat_weight
         self.incoming_weight = incoming_weight
         self.trace_decisions = False
+        self._bomb_delivery = PowerBombDelivery(bomb_cooldown_frames) if confirm_power_bombs else None
         self._movement: Movement | None = None
         self._moves: tuple[tuple[Action, float, float], ...] = ()
         self.reset()
@@ -166,6 +174,8 @@ class EvasivePolicy:
     def reset(self) -> None:
         """Forget decision state before starting an independent trajectory."""
         self._cooldown = 0
+        if self._bomb_delivery is not None:
+            self._bomb_delivery.reset()
         self._lives = 0
         self.last_decision: Decision | None = None
         self._observer = MotionObserver()
@@ -176,6 +186,16 @@ class EvasivePolicy:
         self._bodies: tuple[Rect, ...] = ()
         self._pending_bodies: tuple[Rect, ...] = ()
         self._elapsed = 0
+
+    @property
+    def bomb_status(self) -> BombStatus | None:
+        return self._bomb_delivery.status if self._bomb_delivery is not None else None
+
+    def observe_result(self, observation: Observation, *, terminated: bool = False) -> None:
+        """Observe bomb evidence after committed input, before trace callbacks."""
+        if self._bomb_delivery is not None:
+            self._bomb_delivery.observe(observation, terminated=terminated)
+            self._cooldown = self._bomb_delivery.cooldown
 
     def decide(self, observation: Observation) -> Action:
         """Recommend and commit the action this policy will execute."""
@@ -199,6 +219,7 @@ class EvasivePolicy:
     ) -> tuple[Action, tuple[Action, ...]]:
         """Return the best action and every movement that avoids an earlier hit."""
         snapshot = observation
+        self.observe_result(snapshot)
         if snapshot.movement != self._movement:
             self._movement = snapshot.movement
             self._moves = dodging.moves(focus=self.focus, movement=self._movement)
@@ -279,9 +300,21 @@ class EvasivePolicy:
             and snapshot.inventory.can_request_bomb
         ):
             common |= Action.BOMB
+        if self._bomb_delivery is not None:
+            requested = bool(common & Action.BOMB)
+            if self._bomb_delivery.select(requested, snapshot):
+                common |= Action.BOMB
+            else:
+                common &= ~Action.BOMB
         if self.trace_decisions:
+            bomb_reason = None
+            if common & Action.BOMB:
+                bomb_reason = (
+                    "delivery" if self._bomb_delivery is not None
+                    and self._bomb_delivery.state in ("press", "release") else "predictive"
+                )
             self.last_decision = Decision(
-                self._drift, self._cooldown, "predictive" if common & Action.BOMB else None,
+                self._drift, self._cooldown, bomb_reason,
                 first_hit=frames if frames <= self.horizon else None, brake_after=brake,
                 ring_target=target, margin=margin, boxes=len(boxes), alternatives=len(alternatives),
                 turned=turned,
@@ -408,7 +441,10 @@ class EvasivePolicy:
         self._bodies, self._pending_bodies = self._pending_bodies, ()
         self._elapsed = frames
         self._decisions += 1
-        if native & Action.BOMB:
+        if self._bomb_delivery is not None:
+            self._bomb_delivery.commit(native, frames=frames)
+            self._cooldown = self._bomb_delivery.cooldown
+        elif native & Action.BOMB:
             elapsed_after_bomb = max(0, frames - 1)
             self._cooldown = max(
                 0, self.bomb_cooldown_frames - elapsed_after_bomb
@@ -426,7 +462,11 @@ class EvasivePolicy:
             # No committed input covers the additional interval.
             self._observer = MotionObserver()
         self._elapsed += frames
-        self._cooldown = max(0, self._cooldown - frames)
+        if self._bomb_delivery is not None:
+            self._bomb_delivery.elapse(frames)
+            self._cooldown = self._bomb_delivery.cooldown
+        else:
+            self._cooldown = max(0, self._cooldown - frames)
 
     def _forget_an_old_cooldown(self, snapshot: Observation) -> None:
         """Drops the bomb cooldown when a new run has begun.

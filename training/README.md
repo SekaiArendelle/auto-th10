@@ -291,7 +291,7 @@ clock; it measures neither end-to-end frame time nor survival.
 
 ## Running the agent
 
-All four entry points require `--game`. Scripted play accepts `th10` or `th11`;
+All four entry points require `--game`. Scripted play accepts `th10`, `th11`, or `th15`;
 collection, training and model evaluation currently accept only `th10`.
 
 For TH10, start a [verified executable](../README.md#manual-testing) and enter
@@ -316,13 +316,62 @@ pixi run ctl11 hold 10 left focus shoot
 pixi run play --game th11 --policy evasive --max-steps 30
 ```
 
+TH10 scripted evasive play confirms bomb requests from subsequent power evidence.
+A request no longer immediately starts the 240-frame estimate. Unconfirmed requests
+use at most three pulses, each spanning two observed game frames, separated by two
+released frames. The delivery window is capped at 12 game frames **or** 12 decisions;
+a continuously dangerous scene cannot immediately rearm an exhausted request.
+These pulse limits are controller heuristics, not measured input or deathbomb timing.
+Movement search, collision margins and predictive bomb thresholds are unchanged.
+This mode is currently enabled by `play --game th10 --policy evasive`, not by
+collection, model evaluation or training.
+
+A same-life net power drop of exactly 1.00 within the window is consumption evidence,
+not proof of the game's input sampling or invulnerability. It may appear one snapshot
+late. Any other power change is ambiguous: retries stop and a conservative 240-frame
+lockout prevents repeated spending, without recording confirmation. A life change or
+terminal transition cancels the pending request before evaluating power. Pickups can
+completely mask spending, so power-only confirmation cannot guarantee one bomb per
+request; reliable game-side bomb/gate state remains a live-verification task.
+TH10 still does not expose a measured deathbomb window.
+
 TH11 scripted evasive play waits for a confirmed deathbomb window before
 spending power. Conservative laser predictions can otherwise exhaust reserves
 without an actual hit. This trades advance protection for economy: a stall
 that skips the entire rescue window can still cost a life. TH10 does not
 expose this window and keeps predictive bombing.
 
-For either game, add `--trace PATH` to scripted play to create a **new** local
+For experimental TH15 scripted play, use the verified windowed 1.00b executable
+in Pointdevice mode on Easy, Normal, Hard or Lunatic. Difficulty is read from the
+game; no command-line difficulty option is needed. Legacy and Extra remain unsupported.
+Enter a stage manually and pause with **Return to Game**
+selected. Leave the window unminimized; it need not have focus. Run only one
+controller, on its starting thread, and do not force-kill it. The evaluator uses
+the [TH15 background backend](../README.md#manual-testing) and the unchanged
+shared evasive policy:
+
+```powershell
+pixi run python -m training.evaluate --game th15 --policy evasive --max-steps 900 --trace runs/play15.jsonl
+```
+
+The shared evasive policy can request a predictive bomb or rescue a confirmed
+hit. TH15 1.00b accepts rescue on player state 4 ticks 0 through 7, subject to
+stock and the game's bomb gate. This is separate from collision immunity. The
+trace records requests and input, not proof of success: check the stock drop
+and return to normal play. Fragments and full bombs both count as reserve
+pickups; only completed bombs are spendable.
+
+This runs one attempt across stages. The evaluator releases keys during loading
+and continues from the next stage's observation without pausing or reporting
+`clear`. A chapter failure ends the attempt as `game_over` without confirming
+retry. Final-game clear detection is not yet supported for TH15. Use a
+step limit for bounded runs. On exit, the backend releases keys and attempts
+to pause if gameplay is still running in the expected stage. Movement constants
+are calibrated to the tested shot type, not automatically selected by character.
+The adapter keeps contact-only bodies as hazards; the shared policy can also
+consider those bodies when aiming.
+
+For any supported game, add `--trace PATH` to scripted play to create a **new** local
 JSONL file (existing files are never overwritten). Tracing is off by default.
 Inspect event windows offline without opening a game:
 
@@ -331,11 +380,34 @@ pixi run play --game th11 --trace runs/play11.jsonl
 pixi run python -m training.trace runs/play11.jsonl --event life_lost --context 15
 ~~~
 
-The run header identifies the game, policy and prediction horizon. Each step
+The version-2 run header identifies the game, policy, prediction horizon and optional
+snapshot context. Each step
 records the before/after player state, object counts, requested and applied keys,
-and events. Frame offsets start at zero per episode; `frames` is elapsed game time,
+and events. `bomb` distinguishes pending, confirmed, ambiguous and exhausted delivery,
+with attempt count, elapsed game frames and estimated cooldown. `bomb_pending`,
+`bomb_retry`, `bomb_confirmed`, `bomb_unconfirmed`, `bomb_ambiguous` and `bomb_cancelled`
+are delivery events; `bomb_applied` still means submitted input, **not** game acceptance.
+Decision and environment-transition durations are wall-clock seconds, not input
+sampling acknowledgements or measured key-hold durations. They exclude trace writing.
+Frame offsets start at zero per episode; `frames` is elapsed game time,
 not necessarily input duration. Each completed episode has an end row. A trace
-is diagnostic, not a full snapshot recording or an input replay.
+is diagnostic, not a full snapshot recording or an input replay by default.
+
+For a bounded geometry window around bomb requests/outcomes, deaths and termination,
+opt in to complete **projected** observations (not raw native memory):
+
+```powershell
+pixi run play --game th10 --policy evasive --trace runs/play10.jsonl --trace-snapshots 12
+```
+
+This adds `type: "snapshot"` rows for up to 12 decisions before and after each event.
+Overlapping windows are merged without duplicate snapshots and never cross episodes;
+context is limited to 0–120 decisions, with zero retaining only event snapshots.
+The in-memory lookback is bounded, but repeated events can make the output large.
+Serializing and writing geometry can increase control latency: leave this option off
+for baseline latency/survival comparisons. Ordinary `--trace` retains compact records
+and does not buffer geometry. The event-window CLI reads compact step rows from both
+trace versions and ignores interleaved snapshot rows.
 
 Omit `--event` to see all events. Context counts decisions, not frames. Look for
 `action_changed`, `frame_gap`, `no_progress`, `life_lost`, `life_gained`, `power_drop`,
@@ -360,7 +432,9 @@ new stage, since deferred setup can reset the clock a second time. Only the
 final stage clock contributes to the transition's frame count.
 A limited run requests pause on exit; if control is lost, check the game before
 retrying. There is no foreground fallback. One episode only; no menu restart.
-The smoke test covers Easy stage 1, not all enemy/item states or endings.
+Live smoke testing so far covers Easy stage 1, not higher difficulties or all
+enemy/item states and endings. Enabling other difficulties does not validate their
+patterns; use a bounded smoke run first.
 TH11 projects the moving and timed straight lasers observed in stage 3 at their
 current length. Timed widths above 32 are adjusted to preserve their larger
 collision half-width in the shared policy. Growing tips are included conservatively.

@@ -6,6 +6,7 @@ is what lets the same loop collect a dataset, score a policy, or follow a
 scripted player.
 """
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
@@ -28,6 +29,8 @@ class Step[F: Frame]:
     reward: float
     next_observation: F
     terminated: bool
+    decision_seconds: float | None = None
+    transition_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +66,13 @@ class _TimedPolicy(Protocol):
     def commit(self, action: Action, *, frames: int) -> None: ...
 
 
+@runtime_checkable
+class _ObservedPolicy(Protocol):
+    """Consume post-input evidence without making another recommendation."""
+
+    def observe_result(self, observation: Observation, *, terminated: bool = False) -> None: ...
+
+
 def run_episode[F: Frame, T: Transition](
     env: GameEnv[F, T],
     policy: Policy,
@@ -88,15 +98,23 @@ def run_episode[F: Frame, T: Transition](
     steps = 0
     timed = policy if isinstance(policy, _TimedPolicy) else None
     choose = timed.recommend if timed is not None else policy.decide
+    observed = policy if isinstance(policy, _ObservedPolicy) else None
 
     try:
+        view = observation.to_observation()
         while max_steps is None or steps < max_steps:
             steps += 1
-            action = choose(observation.to_observation())
+            started = time.perf_counter() if on_step is not None else 0.0
+            action = choose(view)
+            decided = time.perf_counter() if on_step is not None else 0.0
             transition = env.step(action)
+            completed = time.perf_counter() if on_step is not None else 0.0
             if timed is not None:
                 timed.commit(transition.action, frames=transition.frames)
             observation = transition.next_observation
+            view = observation.to_observation()
+            if observed is not None:
+                observed.observe_result(view, terminated=transition.terminated)
             reward = reward_fn(transition)
             terminated = transition.terminated
             total_reward += reward
@@ -112,6 +130,8 @@ def run_episode[F: Frame, T: Transition](
                         reward=reward,
                         next_observation=observation,
                         terminated=terminated,
+                        decision_seconds=decided - started,
+                        transition_seconds=completed - decided,
                     )
                 )
             if terminated:

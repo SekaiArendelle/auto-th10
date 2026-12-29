@@ -119,6 +119,62 @@ class EvaluateTests(unittest.TestCase):
         rows = trace.event_rows(stream, "life_lost", 1)
         self.assertEqual([json.loads(line)["step"] for line in rows], [1, 2, 3, 4, 7, 8])
 
+    def test_snapshot_arguments_are_validated_before_opening_game_or_trace(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(games, "make_environment") as factory,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            path = pathlib.Path(directory, "run.jsonl")
+            for options in (
+                ["--trace-snapshots", "12"],
+                ["--trace", str(path), "--trace-snapshots", "-1"],
+                ["--trace", str(path), "--trace-snapshots", "121"],
+            ):
+                with self.assertRaises(SystemExit):
+                    evaluate.main(["--game", "th10", *options])
+                self.assertFalse(path.exists())
+            factory.assert_not_called()
+
+    def test_snapshot_windows_keep_geometry_merge_and_do_not_cross_episodes(self) -> None:
+        stream = io.StringIO()
+        policy = EvasivePolicy(confirm_power_bombs=True)
+        recorder = trace.PlayTrace(stream, "th10", policy, snapshot_context=2)
+        frame = observe(make_snapshot(enemy_bullets=(make_bullet(1, 2, dx=3, dy=4),)))
+        dead = observe(make_snapshot(lives=1))
+        for index in range(9):
+            target = dead if index in (3, 5) else frame
+            recorder.record(Step(0, index, 1, Action.NONE, frame, Action.NONE, 0, target, False))
+            self.assertLessEqual(len(recorder._snapshots), 2)
+        recorder.finish(EpisodeResult(0, 9, 9, 0, 0.0, "step_limit"))
+        recorder.record(Step(1, 0, 1, Action.NONE, frame, Action.NONE, 0, dead, False))
+        rows = [json.loads(line) for line in stream.getvalue().splitlines()]
+        snapshots = [r for r in rows if r["type"] == "snapshot"]
+        self.assertEqual([(r["episode"], r["step"]) for r in snapshots],
+                         [(0, i) for i in range(1, 8)] + [(1, 0)])
+        bullet = snapshots[0]["before"]["enemy_bullets"][0]
+        self.assertEqual((bullet["x"], bullet["y"], bullet["dx"], bullet["dy"]), (1, 2, 3, 4))
+        stream.seek(0)
+        events = [json.loads(line) for line in trace.event_rows(stream, "life_lost", 1)]
+        self.assertEqual([(r["episode"], r["step"]) for r in events],
+                         [(0, i) for i in range(2, 7)] + [(1, 0)])
+
+    def test_trace_records_delivery_evidence_and_timing(self) -> None:
+        start = observe(make_snapshot(power=80, player=(0, 400), enemy_bullets=(make_bullet(0, 400),)))
+        spent = observe(make_snapshot(power=60))
+        policy = EvasivePolicy(confirm_power_bombs=True)
+        requested = policy.recommend(start.to_observation())
+        policy.commit(requested)
+        policy.observe_result(spent.to_observation())
+        stream = io.StringIO()
+        recorder = trace.PlayTrace(stream, "th10", policy)
+        recorder.record(Step(0, 0, 1, requested, start, requested, 0, spent, False, 0.001, 0.002))
+        header, step = map(json.loads, stream.getvalue().splitlines())
+        self.assertEqual(header["version"], 2)
+        self.assertIn("bomb_confirmed", step["events"])
+        self.assertEqual(step["bomb"]["state"], "confirmed")
+        self.assertEqual(step["timing"], {"decision_seconds": 0.001, "transition_seconds": 0.002})
+
     def test_game_is_required_before_play_or_recording(self) -> None:
         for command in (evaluate, collect):
             with (
@@ -141,7 +197,10 @@ class EvaluateTests(unittest.TestCase):
 
         constructor.assert_called_once()
         run.assert_called_once()
-        self.assertIs(run.call_args.args[0], constructor.return_value.__enter__.return_value)
+        env, policy, episodes = run.call_args.args
+        self.assertIs(env, constructor.return_value.__enter__.return_value)
+        self.assertIsNotNone(policy.bomb_status)
+        self.assertEqual(episodes, 1)
 
     def test_th11_is_evaluation_only(self) -> None:
         with mock.patch.object(games, "Th11Env") as constructor, mock.patch.object(evaluate, "run_episodes") as run:
@@ -150,6 +209,19 @@ class EvaluateTests(unittest.TestCase):
             evaluate.main(["--game", "th11"])
         constructor.assert_called_once_with()
         self.assertIs(run.call_args.args[0], constructor.return_value.__enter__.return_value)
+
+    def test_th15_uses_default_evasive_policy_for_one_attempt(self) -> None:
+        with mock.patch.object(games, "Th15Env") as constructor, mock.patch.object(evaluate, "run_episodes") as run:
+            with self.assertRaises(ValueError):
+                games.make_environment("th15", 2)
+            evaluate.main(["--game", "th15"])
+        constructor.assert_called_once_with()
+        env, policy, episodes = run.call_args.args
+        self.assertIs(env, constructor.return_value.__enter__.return_value)
+        self.assertIsInstance(policy, EvasivePolicy)
+        self.assertEqual(policy.bomb_frames, EvasivePolicy().bomb_frames)
+        self.assertEqual(episodes, 1)
+        self.assertIsNone(policy.bomb_status)
 
     def test_collect_rejects_th11_before_opening_an_environment(self) -> None:
         with (

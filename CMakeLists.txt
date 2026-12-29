@@ -37,20 +37,22 @@ else()
     target_compile_options(th10_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-add_library(th11_core STATIC
-    src/th11/session.c
-    src/th11/input.c
-    src/th11/snapshot.c
-)
-target_compile_features(th11_core PUBLIC c_std_17)
-target_include_directories(th11_core PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
-target_link_libraries(th11_core PRIVATE kernel32 user32 advapi32)
-set_target_properties(th11_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
-if(MSVC)
-    target_compile_options(th11_core PRIVATE /W4 /utf-8)
-else()
-    target_compile_options(th11_core PRIVATE -Wall -Wextra -Wpedantic)
-endif()
+foreach(game IN ITEMS th11 th15)
+    add_library(${game}_core STATIC
+        src/${game}/session.c
+        src/${game}/input.c
+        src/${game}/snapshot.c
+    )
+    target_compile_features(${game}_core PUBLIC c_std_17)
+    target_include_directories(${game}_core PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
+    target_link_libraries(${game}_core PRIVATE kernel32 user32 advapi32)
+    set_target_properties(${game}_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    if(MSVC)
+        target_compile_options(${game}_core PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(${game}_core PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endforeach()
 
 if(AUTO_TH10_BUILD_PYTHON)
     find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Module)
@@ -58,23 +60,29 @@ if(AUTO_TH10_BUILD_PYTHON)
     target_compile_features(_native PRIVATE c_std_17)
     target_link_libraries(_native PRIVATE th10_core)
     target_include_directories(_native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    Python3_add_library(th11_native MODULE WITH_SOABI python/auto_th11/_native.c)
-    target_link_libraries(th11_native PRIVATE th11_core)
-    set_target_properties(th11_native PROPERTIES
-        OUTPUT_NAME _native
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto_th11"
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto_th11"
-        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto_th11"
-    )
+    foreach(game IN ITEMS th11 th15)
+        Python3_add_library(${game}_native MODULE WITH_SOABI python/auto_${game}/_native.c)
+        target_link_libraries(${game}_native PRIVATE ${game}_core)
+        set_target_properties(${game}_native PROPERTIES
+            OUTPUT_NAME _native
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto_${game}"
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto_${game}"
+            ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto_${game}"
+        )
+    endforeach()
     if(MSVC)
         # Official Windows Python builds use the release CRT, including when the
         # extension itself is compiled with debug information.
-        set_property(TARGET _native th11_native PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+        set_property(TARGET _native th11_native th15_native PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
         target_compile_options(_native PRIVATE /U_DEBUG)
         target_compile_options(th11_native PRIVATE /U_DEBUG)
+        target_compile_options(th15_native PRIVATE /U_DEBUG)
     endif()
     install(TARGETS _native LIBRARY DESTINATION auto_th10 RUNTIME DESTINATION auto_th10)
     install(TARGETS th11_native LIBRARY DESTINATION auto_th11 RUNTIME DESTINATION auto_th11)
+    install(TARGETS th15_native LIBRARY DESTINATION auto_th15 RUNTIME DESTINATION auto_th15)
+    install(FILES python/auto_th15/__init__.py python/auto_th15/env.py python/auto_th15/session.py
+        DESTINATION auto_th15)
     install(FILES python/auto_th/__init__.py DESTINATION auto_th)
     install(FILES
         python/auto_th11/__init__.py
@@ -96,7 +104,7 @@ if(AUTO_TH10_BUILD_PYTHON)
 endif()
 
 if(AUTO_TH10_BUILD_TOOLS)
-    foreach(game IN ITEMS th10 th11)
+    foreach(game IN ITEMS th10 th11 th15)
         add_executable(${game}ctl tools/${game}/${game}ctl.c)
         target_link_libraries(${game}ctl PRIVATE ${game}_core)
         if(MSVC)
@@ -116,6 +124,17 @@ if(AUTO_TH10_BUILD_TESTS)
     target_compile_features(test_resources PRIVATE c_std_17)
     target_include_directories(test_resources PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     add_test(NAME resources COMMAND test_resources)
+    foreach(test IN ITEMS api snapshot input)
+        add_executable(test_th15_${test} tests/c/test_th15_${test}.c)
+        target_link_libraries(test_th15_${test} PRIVATE th15_core)
+        add_test(NAME th15_${test} COMMAND test_th15_${test})
+    endforeach()
+    if(AUTO_TH10_BUILD_TOOLS)
+        add_executable(test_th15_cli tests/c/test_th15_cli.c)
+        target_link_libraries(test_th15_cli PRIVATE th15_core)
+        add_test(NAME th15_cli COMMAND test_th15_cli)
+        add_test(NAME th15_cli_help COMMAND th15ctl --help)
+    endif()
     add_executable(test_th11_keyboard tests/c/test_th11_keyboard.c)
     target_compile_features(test_th11_keyboard PRIVATE c_std_17)
     add_test(NAME th11_keyboard COMMAND test_th11_keyboard)

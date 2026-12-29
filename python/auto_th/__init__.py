@@ -68,6 +68,11 @@ class LaserSchedule:
     full_width: float
     growth: float
     max_length: float
+    # Optional native translation starts on the tick after extension reaches
+    # max_length. Observed drift is added separately, not replaced.
+    velocity: Point | None = None
+    # Some hit rectangles trim their near end as their length increases.
+    growth_inset: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
