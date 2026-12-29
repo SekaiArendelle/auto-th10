@@ -149,10 +149,11 @@ class Th15Env:
 
     @staticmethod
     def _loading(previous: Status, state: Status) -> bool:
-        # TH15 can expose clock zero even after a positive sample with the
-        # new stage number. Never treat a pause or retry menu as loading.
+        # The stage number can settle before the clock resets. Polling can
+        # miss zero entirely; a backwards gameplay clock also signals loading.
         return state.stage == previous.stage + 1 or (
-            state.stage == previous.stage and state.clock == 0 and state.menu == 0
+            state.stage == previous.stage and state.menu == 0
+            and (state.clock == 0 or 0 < state.clock < previous.clock)
         )
 
     def _after_loading(self, previous: Status, state: Status) -> Frame:
@@ -168,11 +169,13 @@ class Th15Env:
             if state.stage != stage:
                 stage = state.stage
                 reset_seen = False
-            if state.clock == 0:
+            # Keep the reset evidence across manager retries: a short new
+            # clock can catch up to the previous value before sampling works.
+            if state.clock == 0 or (state.playing and state.clock < previous.clock):
                 reset_seen = True
             if state.loaded and state.menu != 0 and not state.failed:
                 break
-            if state.failed or (state.playing and (reset_seen or state.clock < previous.clock)):
+            if state.failed or (state.playing and reset_seen):
                 self._stage = stage
                 try:
                     current = sample(self._session)
@@ -184,6 +187,11 @@ class Th15Env:
                     # managers may still be loading. Recheck before retrying.
                     pass
                 else:
+                    # Another reset can occur between status() and sample().
+                    # Revalidate it with input released, under the same deadline.
+                    if self._loading(state, current.state):
+                        state = current.state
+                        continue
                     if (current.state.stage == stage and current.state.clock >= state.clock
                             and (current.state.playing or current.state.failed)):
                         return current

@@ -247,6 +247,59 @@ class Th15EnvTests(unittest.TestCase):
         self.status.side_effect = None
         self.status.return_value = replace(ready, menu=1, page=6)
 
+    def test_same_stage_clock_reset_can_skip_zero_before_action(self) -> None:
+        paused = replace(PAUSED, stage=4)
+        fourth = replace(PLAYING, stage=4)
+        early = replace(PLAYING, stage=5, chapter=81, clock=8)
+        ready = replace(early, clock=1)
+        self.status.side_effect = [paused, paused, fourth, early, ready]
+        self.sample.side_effect = [session.Frame(s, self.view) for s in (fourth, early, ready)]
+        self.game.reset()
+        self.native.set_input.reset_mock()
+        self.game.step(Action.LEFT)
+        result = self.game.step(Action.SHOOT)
+        self.assertEqual((result.action, result.frames), (Action.NONE, 1))
+        self.assertEqual(result.next_observation.state, ready)
+        self.native.set_input.assert_not_called()
+        self.status.side_effect = None
+        self.status.return_value = replace(ready, menu=1, page=6)
+
+    def test_clock_reset_while_held_releases_before_resampling(self) -> None:
+        self.start()
+        early = replace(PLAYING, stage=2, clock=1)
+        ready = replace(early, clock=2)
+        self.status.side_effect = [early, ready, early, ready]
+        self.sample.return_value = session.Frame(ready, self.view)
+        self.game.step(Action.LEFT)
+        self.sample.reset_mock()
+
+        def retry_sample(native: object) -> session.Frame:
+            self.assertEqual(self.native.set_input.call_args, mock.call(Action.NONE))
+            if self.sample.call_count == 1:
+                raise ReferenceError("managers loading")
+            return session.Frame(ready, self.view)
+
+        self.sample.side_effect = retry_sample
+        result = self.game.step(Action.RIGHT)
+        self.assertEqual((result.action, result.frames), (Action.RIGHT, 2))
+        self.assertEqual(self.sample.call_count, 2)
+        self.assertEqual(self.native.set_input.call_args_list, [mock.call(Action.RIGHT), mock.call(Action.NONE)])
+        self.status.side_effect = None
+        self.status.return_value = replace(ready, menu=1, page=6)
+
+    def test_positive_clock_reset_during_loading_snapshot(self) -> None:
+        self.start()
+        early = replace(PLAYING, stage=2, chapter=81, clock=8)
+        reset = replace(early, clock=1)
+        self.status.side_effect = [early]
+        self.sample.side_effect = [session.Frame(reset, self.view), session.Frame(reset, self.view)]
+        result = self.game.step(Action.SHOOT)
+        self.assertEqual(result.next_observation.state, reset)
+        self.assertEqual(result.frames, 1)
+        self.native.set_input.assert_not_called()
+        self.status.side_effect = None
+        self.status.return_value = replace(reset, menu=1, page=6)
+
     def test_zero_clock_before_action_waits_without_pressing_keys(self) -> None:
         self.start()
         zero = replace(PLAYING, clock=0)
