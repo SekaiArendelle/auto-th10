@@ -6,6 +6,7 @@ from auto_th import Observation
 from auto_th10 import Action, Point, Resource, ResourceKind, Snapshot
 from fakes import make_bullet, make_enemy, make_laser, make_snapshot
 from training import dodging
+from training.bombing import PowerBombDelivery
 from training.policy import POLICIES, EvasivePolicy, FixedPolicy, RandomPolicy
 
 
@@ -473,6 +474,204 @@ class EvasivePolicyTests(unittest.TestCase):
     def test_rejects_a_negative_bomb_cooldown(self) -> None:
         with self.assertRaises(ValueError):
             EvasivePolicy(bomb_cooldown_frames=-1)
+
+
+class PowerBombDeliveryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.delivery = PowerBombDelivery(cooldown=240)
+        self.view = observe(make_snapshot(power=80, player=PLAYER))
+        self.delivery.observe(self.view)
+
+    def step(
+        self, *, requested: bool = True, frames: int = 1,
+        after: Observation | None = None, terminated: bool = False,
+    ) -> bool:
+        pressed = self.delivery.select(requested, self.view)
+        self.delivery.commit(Action.BOMB if pressed else Action.SHOOT, frames=frames)
+        self.view = after if after is not None else self.view
+        self.delivery.observe(self.view, terminated=terminated)
+        return pressed
+
+    def test_unconfirmed_request_does_not_start_protection_cooldown(self) -> None:
+        self.assertTrue(self.step())
+        self.assertEqual(self.delivery.status.state, "press")
+        self.assertEqual(self.delivery.status.cooldown, 0)
+        self.assertEqual(self.delivery.status.events, ("bomb_pending",))
+
+    def test_two_frame_pulses_release_and_retry_at_most_three_times(self) -> None:
+        actions = [self.step() for _ in range(20)]
+        self.assertEqual(actions[:12], [True, True, False, False] * 3)
+        self.assertFalse(any(actions[12:]))
+        self.assertEqual(self.delivery.status.attempts, 3)
+        self.assertEqual(self.delivery.status.state, "exhausted")
+        self.assertEqual(self.delivery.status.cooldown, 0)
+        self.step(requested=False)
+        self.assertTrue(self.step())
+        self.assertEqual(self.delivery.status.attempts, 1)
+
+    def test_reports_retry_and_exhaustion(self) -> None:
+        seen = []
+        for _ in range(12):
+            self.step()
+            seen.extend(self.delivery.status.events)
+        self.assertEqual(seen, ["bomb_pending", "bomb_retry", "bomb_retry", "bomb_unconfirmed"])
+
+    def test_immediate_consumption_confirms_and_stops_holding_bomb(self) -> None:
+        spent = replace(self.view, inventory=replace(self.view.inventory, power=3.0))
+        self.assertTrue(self.step(after=spent))
+        self.assertEqual(self.delivery.status.state, "confirmed")
+        self.assertEqual(self.delivery.status.cooldown, 240)
+        self.assertIn("bomb_confirmed", self.delivery.status.events)
+        self.assertFalse(self.step())
+        self.assertEqual(self.delivery.status.cooldown, 239)
+
+    def test_delayed_consumption_during_release_also_confirms(self) -> None:
+        self.step()
+        self.step()
+        spent = replace(self.view, inventory=replace(self.view.inventory, power=3.0))
+        self.assertFalse(self.step(after=spent))
+        self.assertEqual(self.delivery.status.state, "confirmed")
+        self.assertFalse(self.step())
+        self.assertEqual(self.delivery.status.attempts, 1)
+
+    def test_ambiguous_resource_changes_never_confirm_or_retry(self) -> None:
+        for power in (3.2, 4.05, 0.8):
+            with self.subTest(power=power):
+                self.setUp()
+                changed = replace(self.view, inventory=replace(self.view.inventory, power=power))
+                self.step(after=changed)
+                self.assertEqual(self.delivery.status.state, "ambiguous")
+                self.assertNotIn("bomb_confirmed", self.delivery.status.events)
+                self.assertFalse(self.step())
+
+    def test_life_change_takes_precedence_over_a_one_power_drop(self) -> None:
+        for lives in (1, 3):
+            with self.subTest(lives=lives):
+                self.setUp()
+                changed = replace(self.view, inventory=replace(self.view.inventory, lives=lives, power=3.0))
+                self.step(after=changed)
+                self.assertEqual(self.delivery.status.state, "idle")
+                self.assertEqual(self.delivery.status.cooldown, 0)
+                self.assertIn("bomb_cancelled", self.delivery.status.events)
+                self.assertNotIn("bomb_confirmed", self.delivery.status.events)
+
+    def test_life_changes_without_a_new_commit_clear_old_latches_and_cooldown(self) -> None:
+        for state in ("press", "exhausted", "confirmed"):
+            with self.subTest(state=state):
+                self.setUp()
+                if state == "confirmed":
+                    spent = replace(self.view, inventory=replace(self.view.inventory, power=3.0))
+                    self.step(after=spent)
+                else:
+                    for _ in range(12 if state == "exhausted" else 1):
+                        self.step()
+                for lives in (1, 3):
+                    changed = replace(self.view, inventory=replace(self.view.inventory, lives=lives))
+                    self.delivery.observe(changed)
+                    self.assertEqual(self.delivery.status.state, "idle")
+                    self.assertEqual(self.delivery.status.cooldown, 0)
+                    self.assertTrue(self.delivery.select(True, changed))
+
+    def test_new_run_clears_confirming_policy_cooldown_without_a_commit(self) -> None:
+        policy = EvasivePolicy(confirm_power_bombs=True)
+        danger = observe(make_snapshot(power=80, player=PLAYER, enemy_bullets=(make_bullet(*PLAYER),)))
+        action = policy.decide(danger)
+        spent = replace(danger, inventory=replace(danger.inventory, power=3.0))
+        policy.observe_result(spent)
+        self.assertEqual(policy.bomb_status.state, "confirmed")
+        fresh = replace(danger, inventory=replace(danger.inventory, lives=3))
+        self.assertTrue(policy.recommend(fresh) & Action.BOMB)
+        self.assertTrue(action & Action.BOMB)
+        self.assertEqual(policy.bomb_status.cooldown, 0)
+
+    def test_death_resource_changes_in_adjacent_observations_do_not_confirm(self) -> None:
+        for life_first in (False, True):
+            with self.subTest(life_first=life_first):
+                self.setUp()
+                first = replace(self.view, inventory=replace(
+                    self.view.inventory, lives=1 if life_first else 2,
+                    power=4.0 if life_first else 0.8,
+                ))
+                self.step(after=first)
+                self.assertNotIn("bomb_confirmed", self.delivery.status.events)
+                final = replace(self.view, inventory=replace(self.view.inventory, lives=1, power=0.8))
+                self.step(requested=False, after=final)
+                self.assertNotIn("bomb_confirmed", self.delivery.status.events)
+                self.assertEqual(self.delivery.status.cooldown, 0)
+                self.assertEqual(self.delivery.status.state, "idle")
+
+    def test_terminal_observation_without_a_commit_cancels_pending(self) -> None:
+        self.step()
+        self.delivery.observe(self.view, terminated=True)
+        self.assertEqual(self.delivery.status.state, "idle")
+        self.assertIn("bomb_cancelled", self.delivery.status.events)
+
+    def test_terminal_transition_never_confirms(self) -> None:
+        spent = replace(self.view, inventory=replace(self.view.inventory, power=3.0))
+        self.step(after=spent, terminated=True)
+        self.assertEqual(self.delivery.status.state, "idle")
+        self.assertIn("bomb_cancelled", self.delivery.status.events)
+
+    def test_readiness_refusal_aborts_pending_delivery(self) -> None:
+        closed = replace(self.view, inventory=replace(self.view.inventory, bomb_ready=False))
+        self.step(after=closed)
+        self.assertEqual(self.delivery.status.state, "exhausted")
+        self.assertFalse(self.step())
+
+    def test_zero_progress_and_large_gaps_are_bounded(self) -> None:
+        for frames, decisions in ((0, 12), (12, 1)):
+            with self.subTest(frames=frames):
+                self.setUp()
+                for _ in range(decisions):
+                    self.step(frames=frames)
+                self.assertEqual(self.delivery.status.state, "exhausted")
+                self.assertFalse(self.step())
+
+    def test_recommendations_without_commits_do_not_consume_attempts(self) -> None:
+        for _ in range(5):
+            self.assertTrue(self.delivery.select(True, self.view))
+        self.assertEqual(self.delivery.status.attempts, 0)
+        self.delivery.commit(Action.SHOOT, frames=1)
+        self.delivery.observe(self.view)
+        self.assertEqual(self.delivery.status.state, "idle")
+
+    def test_observing_twice_does_not_repeat_events_or_consume_time(self) -> None:
+        self.step()
+        status = self.delivery.status
+        self.delivery.observe(self.view)
+        self.assertEqual(self.delivery.status, status)
+
+    def test_consumption_on_the_last_confirmation_frame_wins_over_timeout(self) -> None:
+        for _ in range(11):
+            self.step()
+        spent = replace(self.view, inventory=replace(self.view.inventory, power=3.0))
+        self.step(after=spent)
+        self.assertEqual(self.delivery.status.state, "confirmed")
+        self.assertNotIn("bomb_unconfirmed", self.delivery.status.events)
+
+    def test_unobserved_gap_cancels_a_pending_pulse(self) -> None:
+        self.step()
+        self.delivery.elapse(5)
+        self.assertEqual(self.delivery.status.state, "exhausted")
+        self.assertIn("bomb_cancelled", self.delivery.status.events)
+        self.assertFalse(self.delivery.select(True, self.view))
+
+    def test_reset_discards_an_old_request(self) -> None:
+        self.step()
+        self.delivery.reset()
+        self.assertEqual(self.delivery.status.state, "idle")
+        self.assertEqual(self.delivery.status.attempts, 0)
+
+    def test_confirming_mode_changes_only_bomb_input(self) -> None:
+        normal = EvasivePolicy()
+        confirmed = EvasivePolicy(confirm_power_bombs=True)
+        view = observe(make_snapshot(power=80, player=PLAYER, enemy_bullets=(make_bullet(*PLAYER),)))
+        for _ in range(12):
+            old = normal.decide(view)
+            new = confirmed.decide(view)
+            self.assertEqual(old & ~Action.BOMB, new & ~Action.BOMB)
+        self.assertEqual(confirmed.bomb_status.attempts, 3)
+        self.assertEqual(confirmed.bomb_status.cooldown, 0)
 
 
 class RandomPolicyTests(unittest.TestCase):
