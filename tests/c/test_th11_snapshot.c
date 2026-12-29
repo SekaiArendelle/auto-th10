@@ -6,6 +6,7 @@
 typedef struct {
     unsigned char rows[2][100];
     unsigned char timing[28];
+    float moving_caps[2], game_speed;
     unsigned char enemy[0x2678];
     unsigned char bullet[0x910];
     bool missing, broken;
@@ -64,6 +65,10 @@ bool th11_read_memory(const th11_session *session, uintptr_t at, void *out, size
         memcpy(out, &first, size);
     else if ((at == first || at == 0x3000) && size == sizeof(scene->rows[0]))
         memcpy(out, scene->rows[at != first], size);
+    else if (at == 0x4a7948 && size == sizeof(float))
+        memcpy(out, &scene->game_speed, size);
+    else if ((at == first + 0x450 || at == 0x3450) && size == sizeof(float))
+        memcpy(out, &scene->moving_caps[at == 0x3450], size);
     else if (at == first + 0x460 && size == sizeof(scene->timing))
         memcpy(out, scene->timing, size);
     else {
@@ -102,6 +107,12 @@ static int check(fixture *scene, th11_snapshot *s) {
         memcpy(scene->rows[i] + 0x3c, origin, sizeof(origin));
         memcpy(scene->rows[i] + 0x54, geometry[i], sizeof(geometry[i]));
     }
+    scene->game_speed = 0.5f;
+    scene->moving_caps[0] = 128;
+    scene->moving_caps[1] = 256;
+    memcpy(scene->rows[0] + 0x18, &(int32_t){17}, 4);
+    memcpy(scene->rows[0] + 0x48, (float[]){-4, 2}, 8);
+    memcpy(scene->rows[0] + 0x60, &(float){8}, 4);
     memcpy(scene->rows[0] + 8, &next, sizeof(next));
     memcpy(scene->enemy + 0x110c, sizes, sizeof(sizes));
     memcpy(scene->bullet + 0x45c, hitbox, sizeof(hitbox));
@@ -111,6 +122,10 @@ static int check(fixture *scene, th11_snapshot *s) {
     scene->dialogue_flags = 0;
     CHECK(th11_read_snapshot(&session, s).tag == TH11_OK);
     CHECK(s->lasers.size == 2 && !s->lasers.data[0].timed && s->lasers.data[0].angle == 3.125f);
+    CHECK(s->lasers.data[0].track == 0x2000 && s->lasers.data[1].track == 0x3000);
+    CHECK(s->lasers.data[0].timer == 17 && s->lasers.data[0].growth == 4);
+    CHECK(s->lasers.data[0].max_length == 128 && s->lasers.data[1].max_length == 256);
+    CHECK(s->lasers.data[0].dx == -2 && s->lasers.data[0].dy == 1);
     CHECK(s->items.size == 1 && s->items.data[0].kind == 9);
     storage = s->enemies.data;
     th11_snapshot_clear(s);
@@ -153,6 +168,12 @@ static int check(fixture *scene, th11_snapshot *s) {
                   l->y == 115);
         }
     }
+    scene->game_speed = NAN;
+    CHECK(th11_read_snapshot(&session, s).tag == TH11_INVALID_DATA && !s->lasers.size);
+    scene->game_speed = 1;
+    memcpy(scene->rows[1] + 0x48, &invalid, sizeof(invalid));
+    CHECK(th11_read_snapshot(&session, s).tag == TH11_INVALID_DATA);
+    memset(scene->rows[1] + 0x48, 0, sizeof(float));
     scene->missing = true;
     CHECK(th11_read_status(&session, &status).tag == TH11_OK && !status.loaded);
     CHECK(th11_read_snapshot(&session, s).tag == TH11_NOT_LOADED);

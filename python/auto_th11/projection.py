@@ -75,6 +75,15 @@ def _laser(beam: Beam) -> EnemyLaser:
                 beam.track, start, end, widening, _timed_width(beam.target_width),
                 max(0.0, beam.growth), max(beam.length, beam.max_length),
             )
+    elif beam.phase is None and beam.track is not None and beam.timer >= 0:
+        # Moving lines have no known expiry. Offset the sentinel by native
+        # lifetime so reused slots cannot contribute stale drift/rotation.
+        # Under slow motion, age need not advance with the stage clock;
+        # continuity then fails conservatively, retaining native motion.
+        schedule = LaserSchedule(
+            beam.track, -beam.timer, 2**31 - beam.timer, 0, width,
+            max(0.0, beam.growth), max(beam.length, beam.max_length), Point(beam.dx, beam.dy),
+        )
     return EnemyLaser(beam.x, beam.y, width, beam.length, beam.angle, active=beam.phase != 3, schedule=schedule)
 
 

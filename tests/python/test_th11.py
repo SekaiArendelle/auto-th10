@@ -4,7 +4,8 @@ import pickle
 import unittest
 from unittest.mock import Mock, call, patch
 
-from auto_th import Action, ContactEnemy, EnemyBullet, EnemyLaser, PickupEffect, Rect
+from auto_th import Action, ContactEnemy, EnemyBullet, EnemyLaser, Observation, PickupEffect, Point, Rect
+from training.dodging import _extension_motion, beam_hit, laser_paths
 from auto_th11 import Bullet, Th11Env, snapshot
 from auto_th11.projection import project
 
@@ -103,6 +104,54 @@ class Th11Tests(unittest.TestCase):
             EnemyLaser(x=-76.9, y=114.66, width=12, height=7.875, radian=math.pi),
             EnemyLaser(x=-76.9, y=114.66, width=12, height=7.875, radian=0),
         ))
+
+    def test_moving_growth_enters_route_before_translation(self) -> None:
+        beams = self.session.snapshot.return_value[-1]
+        beams[:] = [(-40, 400, 12, 8, 0, None, 99, 17, 0, 0, 0, 8, 80, 0, 4, 0)]
+        frame = snapshot(self.session)
+        view = replace(frame.view, player=Point(0, 400))
+        laser, = view.enemy_lasers
+        self.assertEqual((laser.schedule.start, laser.schedule.end), (-17, 2**31 - 17))
+        self.assertEqual((frame.raw.beams[0].dx, frame.raw.beams[0].growth), (4, 8))
+        paths = laser_paths(view, (), 0, 12, 0)
+        self.assertFalse(beam_hit(paths, 0, 400, 1, 0))
+        self.assertTrue(beam_hit(paths, 0, 400, 4, 0))
+        self.assertEqual(_extension_motion(laser, 9), (0, 0))
+        self.assertEqual(_extension_motion(laser, 10), (4, 0))
+
+    def test_same_angle_parallel_movers_both_forecast_without_history(self) -> None:
+        beams = self.session.snapshot.return_value[-1]
+        beams[:] = [
+            (-20, y, 12, 8, 0, None, track, 10, 0, 0, 0, 4, 8, 0, 4, 0)
+            for y, track in ((395, 99), (405, 100))
+        ]
+        view = replace(snapshot(self.session).view, player=Point(0, 400))
+        paths = laser_paths(view, (), 0, 8, 0)
+        self.assertEqual(len(paths), 2)
+        for y in (395, 405):
+            self.assertFalse(beam_hit(paths, 0, y, 1, 0))
+            self.assertTrue(beam_hit(paths, 0, y, 4, 0))
+
+    def test_moving_lifetime_rejects_reuse_and_subtracts_native_extension_motion(self) -> None:
+        beams = self.session.snapshot.return_value[-1]
+
+        def view(x: float, length: float, age: int) -> Observation:
+            beams[:] = [(x, 400, 12, length, 0, None, 99, age, 0, 0, 0, 4, 16, 0, 4, 0)]
+            return replace(snapshot(self.session).view, player=Point(0, 400))
+
+        previous = view(0, 8, 10)
+        # Two extension ticks, then one moving tick; an additional 2/tick
+        # scripted drift gives observed displacement 4 + 3*2 = 10.
+        current = view(10, 16, 13)
+        paths = laser_paths(current, previous.enemy_lasers, 3, 2, 0)
+        self.assertEqual(paths[0].segments[0][0], 16)
+        recycled = view(100, 16, 1)
+        paths = laser_paths(recycled, previous.enemy_lasers, 3, 2, 0)
+        self.assertEqual(paths[0].segments[0][0], 104)
+        # Native scaled time can fail stage-clock continuity conservatively.
+        slowed = view(10, 16, 11)
+        paths = laser_paths(slowed, previous.enemy_lasers, 3, 2, 0)
+        self.assertEqual(paths[0].segments[0][0], 14)
 
     def test_timed_beam_schedule_uses_post_update_counter(self) -> None:
         beams = self.session.snapshot.return_value[-1]

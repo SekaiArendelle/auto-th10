@@ -116,6 +116,17 @@ enum {
     TIMED_WARNING = 0x470,
     TIMED_WIDENING = 0x474,
     TIMED_ACTIVE = 0x478,
+    /* Static th11.exe 1.00a audit: 0x425df1..0x425e82 compares +58
+     * with +450, extends by +60 * [0x4a7948], then on later ticks
+     * translates +3c/+40 by +48/+4c * that same game-speed scalar.
+     * Ghidra int-array indices 0x12/0x13 are byte offsets 0x48/0x4c. */
+    GAME_SPEED = 0x4a7948,
+    MOVING_VELOCITY = 0x48,
+    MOVING_CAP = 0x450,
+    /* 0x424830 initializes +18 to zero and +20 to GAME_SPEED. The
+     * manager at 0x424ccf..0x424d1d advances +18 after virtual update.
+     * Moving lines do not reset it on extension/translation transitions. */
+    MOVING_AGE = 0x18,
     LINE_ORIGIN = 0x3c,
     LINE_ANGLE = 0x54,
     LINE_LENGTH = 0x58,
@@ -335,6 +346,23 @@ static bool timed_laser(const th11_session *session, const unsigned char *data, 
     return true;
 }
 
+static bool moving_laser(const th11_session *session, const unsigned char *data, th11_laser *laser,
+                         th11_result *failure) {
+    float velocity[2], speed;
+    if (!READ(laser->track + MOVING_CAP, laser->max_length) || !READ(GAME_SPEED, speed))
+        return false;
+    memcpy(&laser->timer, data + MOVING_AGE, sizeof(laser->timer));
+    memcpy(velocity, data + MOVING_VELOCITY, sizeof(velocity));
+    memcpy(&laser->growth, data + TIMED_GROWTH, sizeof(laser->growth));
+    laser->growth *= speed;
+    laser->dx = velocity[0] * speed;
+    laser->dy = velocity[1] * speed;
+    if (!isfinite(speed) || speed < 0 || !isfinite(laser->growth) || !isfinite(laser->max_length) ||
+        !isfinite(laser->dx) || !isfinite(laser->dy))
+        return invalid(failure, "Invalid TH11 moving laser geometry");
+    return true;
+}
+
 static bool lasers(const th11_session *session, th11_snapshot *out, th11_result *failure) {
     uint32_t manager, node;
     if (!object(session, LASERS, &manager, failure) || !READ(manager + LASER_HEAD, node))
@@ -363,6 +391,11 @@ static bool lasers(const th11_session *session, th11_snapshot *out, th11_result 
                 continue;
             laser.track = address;
             if (!timed_laser(session, data, &laser, failure))
+                return false;
+        }
+        if (vtable == LINE_VTABLE) {
+            laser.track = address;
+            if (!moving_laser(session, data, &laser, failure))
                 return false;
         }
         memcpy(pos, data + LINE_ORIGIN, sizeof(pos));

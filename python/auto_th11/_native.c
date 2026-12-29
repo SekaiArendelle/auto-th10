@@ -156,10 +156,12 @@ static PyObject *snapshot_value(const th11_snapshot *s) {
         goto done;
     for (size_t i = 0; i < s->lasers.size; i++) {
         const th11_laser *l = &s->lasers.data[i];
-        PyObject *row = l->timed ? Py_BuildValue("(fffffIIiiiifff)", l->x, l->y, l->width, l->length, l->angle,
-                                                 l->phase, l->track, l->timer, l->warning, l->widening, l->active,
-                                                 l->growth, l->max_length, l->target_width)
-                                 : Py_BuildValue("(fffffO)", l->x, l->y, l->width, l->length, l->angle, Py_None);
+        PyObject *row =
+            l->timed
+                ? Py_BuildValue("(fffffIIiiiifff)", l->x, l->y, l->width, l->length, l->angle, l->phase, l->track,
+                                l->timer, l->warning, l->widening, l->active, l->growth, l->max_length, l->target_width)
+                : Py_BuildValue("(fffffOIiiiifffff)", l->x, l->y, l->width, l->length, l->angle, Py_None, l->track,
+                                l->timer, 0, 0, 0, l->growth, l->max_length, 0.0, l->dx, l->dy);
         if (!row)
             goto done;
         PyList_SET_ITEM(lasers, i, row);
