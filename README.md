@@ -86,7 +86,13 @@ overshoot; the driver does not handle chapter retries.
 The CLI snapshot uses `th15_read_snapshot_with_items`; `th15_read_snapshot` skips
 the large item pool for frame loops. Snapshots report raw resources (lives are disabled in Pointdevice), player, aim
 targets, enemy contact candidates, enemy bullets, laser hit rectangles and active drops.
-Laser geometry excludes warning-only or inactive objects and player hit extents.
+TH15 1.00b selects circular or axis-aligned bullet hitboxes by flags, independently
+of sprite, with optional scaling. Of the four laser classes, line and infinite
+lasers contribute rectangles and curves contribute segments. Beam has no damaging
+callback. Geometry excludes warning-only or inactive objects and player hit extents.
+If a concurrent update invalidates a read, the backend retries the whole snapshot
+up to twice. Persistent invalid links or unknown active laser types remain errors;
+the policy never receives a truncated list as a fallback.
 Circular contact dimensions are available; oriented-box rotation and custom contact
 geometry are not resolved. The bullet-side
 hit-test flag distinguishes protected spawning bullets from those that can test for

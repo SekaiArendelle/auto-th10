@@ -31,6 +31,15 @@ class Th15ProjectionTests(unittest.TestCase):
         self.assertEqual(observation.enemy_lasers, (EnemyLaser(5, 10, 24, 70, 0.5),))
         self.assertEqual(observation.pickups[0].effects, PickupEffect.POWER | PickupEffect.SCORE)
 
+    def test_native_scaled_shapes_and_all_laser_sources(self) -> None:
+        bullets = ((0, 1, 6, 9, 1, 2, 0x42, True), (0, 1, 6, 9, 1, 2, 0x52, True))
+        lasers = tuple((i, 10, 12, 70, 0.5, 7, kind) for i, kind in enumerate((0, 1, 2, 2)))
+        view = session.project((*SNAPSHOT[:9], bullets, lasers, *SNAPSHOT[11:]))
+        self.assertEqual([(b.width, b.height, b.circular) for b in view.enemy_bullets], [
+            (6, 9, False), (12, 12, True),
+        ])
+        self.assertEqual(view.enemy_lasers, tuple(EnemyLaser(i, 10, 24, 70, 0.5) for i in range(4)))
+
     def test_bomb_fragments_and_full_bombs_are_not_power(self) -> None:
         items = tuple((0, 400, kind, 1) for kind in (1, 2, 3, 4, 5, 6, 7, 8, 99))
         view = session.project((*SNAPSHOT[:-2], items, SNAPSHOT[-1]))

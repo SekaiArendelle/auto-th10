@@ -65,7 +65,10 @@ enum {
      * before spawn. Active links at +10 point back to their slots.
      * 0x419390/0x419a50: frame 733 -> 814, state 2 -> 1, timer 82,
      * (-41.91,131.52) -> (-26.99,243.02), velocity (0.199,1.487),
-     * flags 0x13, native size (4,4), scale 1. */
+     * flags 0x13, native size (4,4), scale 1. 0x419a50 dispatches
+     * by shape, not sprite: 0x10 selects circle (0x455d00), else
+     * axis-aligned box (0x455be0); 0x40 scales either shape (0x419ae6
+     * loads scale and multiplies the circle radius in XMM2). */
     BULLETS = 0x4e9a6c,
     BULLET_HEAD = 0x6c,
     BULLET_LINK = 0x10,
@@ -76,8 +79,10 @@ enum {
     STATE = 0xc8a,
     SCALE = 0x1438,
     TIMER = 0x146c,
-    /* 0x4417e0 walks objects at manager +0x14, next +8. The concrete
-     * vtables identify each update and hit callback at +0x10/+0x34.
+    /* 0x4417e0 walks objects at manager +0x14, next +8.
+     * 0x4419d0 constructs line, infinite, curve and beam (cases 0..3).
+     * Live vtable slots +0x34: 0x443640, 0x445b50, 0x4486c0 and
+     * 0x441090 respectively. Beam has no hit test or update (0x44b7d0).
      * The manager and empty head were read in the running 1.00b build. */
     LASERS = 0x4e9ba0,
     LASER_HEAD = 0x14,
@@ -327,8 +332,8 @@ static th15_result lasers(const th15_session *session, uint32_t manager, th15_la
             return invalid("Invalid laser link");
         previous = node;
         node = header[2];
-        /* 0x4417e0 drops state 1, skips flag 8 and advances the removal
-         * bits before updating. Beam's +0x34 callback is a no-op. */
+        /* 0x4417e0 removes state 1 and pending deletions. Flag 8 calls
+         * the hit callback in graze-only mode (0x455e10, last argument 1). */
         if (header[4] == 1 || (header[3] & 0x0e) || header[0] == LASER_BEAM_VTABLE)
             continue;
         memcpy(geometry, header + LASER_POS / 4, sizeof(geometry));
@@ -416,7 +421,7 @@ static th15_result items(const th15_session *session, uint32_t manager, th15_ite
     return (th15_result){.tag = TH15_OK};
 }
 
-static th15_result read_snapshot(const th15_session *session, th15_snapshot *out, bool include_items) {
+static th15_result read_snapshot_once(const th15_session *session, th15_snapshot *out, bool include_items) {
     th15_result failure;
     uint32_t player, parameters, targets, shots, beams, drops, bomb, hud;
     int active, blocked, count;
@@ -466,6 +471,22 @@ failed:
     if (failure.tag != TH15_OK)
         th15_snapshot_clear(out);
     return failure;
+}
+
+static th15_result read_snapshot(const th15_session *session, th15_snapshot *out, bool include_items) {
+    /* 0x4417e0 rewrites next and previous separately, then frees the
+     * removed node. A concurrent read may see inconsistent links or a
+     * partial copy. Restart from the managers, never splice two walks or
+     * return a partial hazard list. Bound retries to protect input latency. */
+    th15_result result;
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        result = read_snapshot_once(session, out, include_items);
+        if (result.tag == TH15_INVALID_DATA)
+            continue;
+        if (result.tag != TH15_WIN32_ERROR || result.value.win32_error != ERROR_PARTIAL_COPY)
+            break;
+    }
+    return result;
 }
 
 th15_result th15_read_snapshot(const th15_session *session, th15_snapshot *out) {

@@ -3,14 +3,36 @@
 /* Independent fixture addresses in a synthetic 32-bit address space. */
 static unsigned char memory[0x1000000];
 static uintptr_t fault;
+static bool unlink_middle_laser;
+static unsigned partial_reads, laser_walks;
+static bool deny_laser_read;
 
 bool th15_read_memory(const th15_session *session, uintptr_t address, void *out, size_t size, th15_result *failure) {
     (void)session;
+    if (address == 0x80014) {
+        ++laser_walks;
+        if (deny_laser_read) {
+            *failure = (th15_result){.tag = TH15_WIN32_ERROR, .value.win32_error = ERROR_ACCESS_DENIED};
+            return false;
+        }
+    }
+    if (address == 0xe040 && partial_reads) {
+        --partial_reads;
+        *failure = (th15_result){.tag = TH15_WIN32_ERROR, .value.win32_error = ERROR_PARTIAL_COPY};
+        return false;
+    }
     if ((fault && address <= fault && fault - address < size) || address > sizeof(memory) - size) {
         *failure = (th15_result){.tag = TH15_WIN32_ERROR, .value.win32_error = 299};
         return false;
     }
     memcpy(out, memory + address, size);
+    /* The reader has already copied B in A -> B -> C. The game removes B
+     * before the reader sees C's new backlink to A (0x4417e0). */
+    if (unlink_middle_laser && address == 0xb000) {
+        memcpy(memory + 0xa008, &(uint32_t){0xc000}, 4);
+        memcpy(memory + 0xc004, &(uint32_t){0xa000}, 4);
+        unlink_middle_laser = false;
+    }
     return true;
 }
 
@@ -127,6 +149,12 @@ int main(void) {
     PUT(0x70020, 0x202);
     PUT(0x70c8a, 1);
     CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && !s.bullets.data[0].hit_test_enabled);
+    PUT(0x70020, 0x42);
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.bullets.data[0].size_x == 6 &&
+          s.bullets.data[0].size_y == 9 && s.bullets.data[0].hit_test_enabled);
+    PUT(0x70020, 0x12);
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.bullets.data[0].size_x == 4 &&
+          s.bullets.data[0].hit_test_enabled);
     PUT(0x70020, 0x0a);
     CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && !s.bullets.data[0].hit_test_enabled);
     PUT(0x5526c, 0x20);
@@ -177,17 +205,44 @@ int main(void) {
     CHECK(laser[2].kind == TH15_LASER_CURVE && laser[2].id == 34 && laser[2].x == 16 && laser[2].width == 10 &&
           laser[2].length == 12);
     CHECK(laser[3].kind == TH15_LASER_CURVE && laser[3].id == 34 && laser[3].angle == angle && laser[3].y == 30);
+    PUT(0xb010, 4);
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.lasers.size == 4);
+    unlink_middle_laser = true;
+    CHECK(th15_read_snapshot_with_items(&session, &s).tag == TH15_OK && !unlink_middle_laser);
+    CHECK(s.bullets.size == 1 && s.items.size == 2 && s.lasers.size == 3);
+    CHECK(s.lasers.data[0].id == 17 && s.lasers.data[1].id == 34 && s.lasers.data[2].id == 34);
+    PUT(0xc004, 0xb000);
+    laser_walks = 0;
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_INVALID_DATA && !s.lasers.size && !s.bullets.size);
+    CHECK(laser_walks == 3);
+    PUT(0xa008, 0xb000);
+    laser_walks = 0;
+    deny_laser_read = true;
+    result = th15_read_snapshot(&session, &s);
+    CHECK(result.tag == TH15_WIN32_ERROR && result.value.win32_error == ERROR_ACCESS_DENIED);
+    CHECK(laser_walks == 1 && !s.bullets.size);
+    deny_laser_read = false;
     PUT(0xa608, 2);
     PUT(0xb010, 3);
     CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.lasers.size == 3 && s.lasers.data == laser);
     CHECK(laser[0].length == 100 && laser[0].x == 10 && laser[0].y == 20);
-    fault = 0xe040;
-    CHECK(th15_read_snapshot(&session, &s).tag == TH15_WIN32_ERROR && !s.lasers.size && !s.bullets.size);
-    fault = 0;
+    partial_reads = 2;
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && !partial_reads && s.lasers.size == 3);
+    partial_reads = 4;
+    result = th15_read_snapshot(&session, &s);
+    CHECK(result.tag == TH15_WIN32_ERROR && result.value.win32_error == ERROR_PARTIAL_COPY);
+    CHECK(partial_reads == 1 && !s.lasers.size && !s.bullets.size);
+    partial_reads = 0;
     PUT(0xc5f4, 4097);
     CHECK(th15_read_snapshot(&session, &s).tag == TH15_INVALID_DATA && !s.lasers.size);
     PUT(0xc000, 0x4cc88c);
     CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.lasers.size == 1);
+    PUT(0xa00c, 8);
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && !s.lasers.size);
+    PUT(0xa00c, 0);
+    PUT(0xc000, 0xdeadbeef);
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_INVALID_DATA && !s.lasers.size);
+    PUT(0xc000, 0x4cc88c);
     PUT(0xc008, 0xc000);
     CHECK(th15_read_snapshot(&session, &s).tag == TH15_INVALID_DATA && !s.lasers.size);
     th15_snapshot_destroy(&s);
