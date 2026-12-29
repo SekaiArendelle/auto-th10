@@ -91,6 +91,15 @@ enum {
     LASER_BEAM_VTABLE = 0x4cc88c,
     LASER_CURVE_VTABLE = 0x4cc820,
     LASER_POS = 0x54,
+    /* 0x4430e0 increments age and grows length by rate * game speed
+     * until the target, then translates. Stage 5 ch. 65, clock 20008:
+     * ages 47/38, lengths 282/228, rate 6, speed 1, target 300.
+     * Simultaneous lines reused IDs 0 and 1, not their list slots. */
+    LASER_VELOCITY = 0x60, /* 0x4430e0 uses +0x60/+0x64 after extension. */
+    LASER_AGE = 0x44,
+    LASER_RATE = 0x78,
+    LASER_TARGET = 0x5e4,
+    GAME_SPEED = 0x4e73e8,
     LASER_LINE_FLAGS = 0x608,
     LASER_CURVE_COUNT = 0x5f4,
     LASER_CURVE_POINTS = 0x153c,
@@ -317,6 +326,8 @@ static th15_result curve_laser(const th15_session *session, uint32_t node, th15_
 static th15_result lasers(const th15_session *session, uint32_t manager, th15_laser_array *out) {
     th15_result failure;
     uint32_t node, previous = manager + 0xc;
+    float speed = 0;
+    bool have_speed = false;
     if (!READ(manager + LASER_HEAD, node))
         return failure;
     for (unsigned count = 0; node; ++count) {
@@ -362,17 +373,36 @@ static th15_result lasers(const th15_session *session, uint32_t manager, th15_la
             continue;
         if (header[0] == LASER_LINE_VTABLE) {
             uint32_t flags;
+            float rate, target;
             laser.kind = TH15_LASER_LINE;
             if (laser.width <= 3)
                 continue;
-            if (!READ(object + LASER_LINE_FLAGS, flags))
+            if (!READ(object + LASER_LINE_FLAGS, flags) || !READ(object + LASER_TARGET, target) ||
+                (!have_speed && !READ(GAME_SPEED, speed)))
                 return failure;
+            have_speed = true;
+            laser.track = object;
+            memcpy(&laser.age, header + LASER_AGE / 4, sizeof(laser.age));
+            memcpy(&rate, header + LASER_RATE / 4, sizeof(rate));
+            if (!isfinite(target) || !isfinite(rate) || !isfinite(speed) || !isfinite(rate * speed))
+                return invalid("Invalid line laser motion");
+            laser.dx = geometry[(LASER_VELOCITY - LASER_POS) / 4] * speed;
+            laser.dy = geometry[(LASER_VELOCITY - LASER_POS) / 4 + 1] * speed;
+            if (!isfinite(laser.dx) || !isfinite(laser.dy))
+                return invalid("Invalid line laser velocity");
+            laser.max_length = fmaxf(target, laser.length);
+            if (laser.length < target)
+                laser.growth = fmaxf(0, rate * speed);
             /* 0x443640 trims both ends unless flag 2 is set. */
             if (!(flags & 2)) {
                 float shift = laser.length / 10;
+                laser.growth_inset = 0.125f;
                 laser.x += cosf(laser.angle) * shift;
                 laser.y += sinf(laser.angle) * shift;
                 laser.length = laser.length * 4 / 5;
+                /* Preserve equality at the native cap despite float rounding. */
+                laser.max_length = laser.max_length * 4 / 5;
+                laser.growth = laser.growth * 4 / 5;
             }
             laser.width = laser.width <= 32 ? laser.width * 0.5f : laser.width - (laser.width + 16) * 0.5f;
         }

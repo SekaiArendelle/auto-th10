@@ -1,9 +1,11 @@
 import unittest
+from struct import pack, unpack
 from dataclasses import replace
 from unittest import mock
 
-from auto_th import Action, ContactEnemy, EnemyLaser, PickupEffect
+from auto_th import Action, ContactEnemy, EnemyLaser, Observation, PickupEffect
 from auto_th15 import Th15Env, env, session
+from training import dodging
 from training.policy import EvasivePolicy
 
 
@@ -19,7 +21,7 @@ class Th15ProjectionTests(unittest.TestCase):
             ((0, 50, 0), (10, 80, 0)),
             ((0, 50, 8, 8, 0),),
             ((1, 2, 4, 0, 3, 4, 0x10, True), (0, 0, 10, 10, 0, 0, 0, False)),
-            ((5, 10, 12, 70, 0.5, 7, 1),),
+            ((5, 10, 12, 70, 0.5, 7, 1, 0, 0, 0, 0, 0, 0, 0),),
             ((3, 4, 3, 4),),
             SNAPSHOT[-1],
         ))
@@ -31,14 +33,76 @@ class Th15ProjectionTests(unittest.TestCase):
         self.assertEqual(observation.enemy_lasers, (EnemyLaser(5, 10, 24, 70, 0.5),))
         self.assertEqual(observation.pickups[0].effects, PickupEffect.POWER | PickupEffect.SCORE)
 
-    def test_native_scaled_shapes_and_all_laser_sources(self) -> None:
+    def test_native_scaled_shapes_and_untracked_lasers(self) -> None:
         bullets = ((0, 1, 6, 9, 1, 2, 0x42, True), (0, 1, 6, 9, 1, 2, 0x52, True))
-        lasers = tuple((i, 10, 12, 70, 0.5, 7, kind) for i, kind in enumerate((0, 1, 2, 2)))
+        lasers = tuple((i, 10, 12, 70, 0.5, 7, kind, 0, 0, 0, 0, 0, 0, 0) for i, kind in enumerate((1, 2, 2)))
         view = session.project((*SNAPSHOT[:9], bullets, lasers, *SNAPSHOT[11:]))
         self.assertEqual([(b.width, b.height, b.circular) for b in view.enemy_bullets], [
             (6, 9, False), (12, 12, True),
         ])
-        self.assertEqual(view.enemy_lasers, tuple(EnemyLaser(i, 10, 24, 70, 0.5) for i in range(4)))
+        self.assertEqual(view.enemy_lasers, tuple(EnemyLaser(i, 10, 24, 70, 0.5) for i in range(3)))
+
+    def test_parallel_lines_move_independently_despite_duplicate_ids(self) -> None:
+        def line(slot: int, age: int, x: float, y: float, length: float) -> session.LaserRow:
+            return x, y, 8, length, 0, 0, 0, slot, age, 6 if length < 300 else 0, 300, 6, 0, 0
+
+        prior = session.project((*SNAPSHOT[:10], (
+            line(1, 53, -174, 393, 300), line(2, 27, -192, 409, 162),
+        ), *SNAPSHOT[11:]))
+        current = session.project((*SNAPSHOT[:10], (
+            line(2, 29, -192, 408, 174), line(1, 55, -162, 394, 300),
+        ), *SNAPSHOT[11:]))
+        paths = dodging.laser_paths(current, prior.enemy_lasers, 2, 12, 0)
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(current.enemy_lasers[0].width, 16)
+        self.assertTrue(dodging.beam_hit(paths[1:], 180, 400, 12, 0))
+        self.assertFalse(dodging.beam_hit(paths[1:], -140, 400, 12, 0))
+        self.assertTrue(dodging.beam_hit(paths[:1], 0, 407, 3, 0))
+        self.assertFalse(dodging.beam_hit(paths[:1], 1, 407, 3, 0))
+        # Same address after reuse must not inherit a previous line's drift.
+        reused = session.project((*SNAPSHOT[:10], (line(1, 3, -90, 400, 18),), *SNAPSHOT[11:]))
+        paths = dodging.laser_paths(reused, current.enemy_lasers, 1, 4, 0)
+        self.assertTrue(dodging.beam_hit(paths, -50, 400, 4, 0))
+
+    def test_extension_cap_starts_translation_without_losing_drift(self) -> None:
+        for direction in (-1, 1):
+            for limit, inset in ((300, 0.0), (300, 0.125), (303, 0.125)):
+                def observation(age: int) -> Observation:
+                    def f32(value: float) -> float:
+                        return unpack("f", pack("f", value))[0]
+
+                    raw_length = min(limit, age * 6)
+                    full_age = (limit + 5) // 6
+                    length = raw_length * (0.8 if inset else 1)
+                    x = direction * (-192 + max(0, age - full_age) * 6 + length * inset)
+                    y = 350 + direction * (age - 47) * 0.5
+                    row: session.LaserRow = (
+                        f32(x), f32(y), 8, f32(length), 0 if direction == 1 else 3.141592653589793,
+                        0, 0, 1, age, f32((4.8 if inset else 6) if age < full_age else 0),
+                        f32(limit * (0.8 if inset else 1)), direction * 6, 0, inset,
+                    )
+                    return session.project((*SNAPSHOT[:10], (row,), *SNAPSHOT[11:]))
+
+                for age in (47, 48, 49, 50, 51, 53, 55):
+                    fresh = observation(age)
+                    fresh_paths = dodging.laser_paths(fresh, (), 0, 12, 0)
+                    self.assertEqual(len(fresh_paths), 1)
+                    for frame, segment in enumerate(fresh_paths[0].segments, 1):
+                        # Native axial motion works even without history;
+                        # extra scripted Y drift needs a second sample.
+                        self.assertAlmostEqual(segment[0], observation(age + frame).enemy_lasers[0].x,
+                                               delta=0.001)
+                        self.assertAlmostEqual(segment[1], fresh.enemy_lasers[0].y, delta=0.001)
+                    for elapsed in (1, 5):
+                        with self.subTest(direction=direction, limit=limit, inset=inset, age=age, elapsed=elapsed):
+                            current, prior = observation(age), observation(age - elapsed)
+                            paths = dodging.laser_paths(current, prior.enemy_lasers, elapsed, 12, 0)
+                            self.assertEqual(len(paths), 1)
+                            for frame, segment in enumerate(paths[0].segments, 1):
+                                expected, = observation(age + frame).enemy_lasers
+                                self.assertAlmostEqual(segment[0], expected.x, delta=0.001)
+                                self.assertAlmostEqual(segment[1], expected.y)
+                                self.assertAlmostEqual(segment[4], expected.height, delta=0.001)
 
     def test_bomb_fragments_and_full_bombs_are_not_power(self) -> None:
         items = tuple((0, 400, kind, 1) for kind in (1, 2, 3, 4, 5, 6, 7, 8, 99))

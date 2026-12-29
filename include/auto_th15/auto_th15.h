@@ -126,6 +126,11 @@ typedef struct {
     float length, width; /**< Full length and width passed to the native hit test. */
     uint32_t id; /**< Native ID, shared by segments of one curve. */
     th15_laser_kind kind; /**< Native source type. */
+    uint32_t track; /**< Live line slot, not a persistent ID. Zero for other kinds. */
+    int age; /**< Line age in ticks, for detecting slot reuse. */
+    float growth, max_length; /**< Line hit length gain per tick and extension limit. */
+    float dx, dy; /**< Native translation per tick once extension finishes. */
+    float growth_inset; /**< Origin shift per unit of hit length gained. */
 } th15_laser;
 
 /** @brief Snapshot-owned laser rectangle storage. */

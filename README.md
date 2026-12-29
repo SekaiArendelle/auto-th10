@@ -90,6 +90,11 @@ TH15 1.00b selects circular or axis-aligned bullet hitboxes by flags, independen
 of sprite, with optional scaling. Of the four laser classes, line and infinite
 lasers contribute rectangles and curves contribute segments. Beam has no damaging
 callback. Geometry excludes warning-only or inactive objects and player hit extents.
+For moving lines the TH15 adapter supplies extension rate and limit. It pairs
+live slots by age progression, not by angle or script ID (both can repeat).
+The policy combines native post-extension translation with origin drift inferred
+from successive observations, including across the extension limit. It cannot
+foresee a scripted reversal or infer the extra drift on a line's first sample.
 If a concurrent update invalidates a read, the backend retries the whole snapshot
 up to twice. Persistent invalid links or unknown active laser types remain errors;
 the policy never receives a truncated list as a fallback.

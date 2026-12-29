@@ -3,7 +3,8 @@
 from dataclasses import dataclass
 
 from auto_th import (
-    ContactEnemy, EnemyBullet, EnemyLaser, Inventory, Movement, Observation, Pickup, PickupEffect, Point, Rect,
+    ContactEnemy, EnemyBullet, EnemyLaser, Inventory, LaserSchedule, Movement, Observation, Pickup,
+    PickupEffect, Point, Rect,
 )
 
 from . import _native
@@ -88,15 +89,31 @@ def sample(session: _native.Session) -> Frame:
     raise RuntimeError("TH15 changed frames during every snapshot")
 
 
+type LaserRow = tuple[float, float, float, float, float, int, int, int, int, float, float, float, float, float]
+
+
 type Snapshot = tuple[
     int, int, int, int, int, float, float,
     tuple[tuple[float, float, int], ...],
     tuple[tuple[float, float, float, float, int], ...],
     tuple[tuple[float, float, float, float, float, float, int, bool], ...],
-    tuple[tuple[float, float, float, float, float, int, int], ...],
+    tuple[LaserRow, ...],
     tuple[tuple[float, float, int, int], ...],
     tuple[int, int, int, bool],
 ]
+
+
+def _laser(row: LaserRow) -> EnemyLaser:
+    x, y, width, length, angle, _, _, track, age, growth, limit, dx, dy, inset = row
+    # The shared policy uses a quarter-width on each side of the axis.
+    width *= 2
+    schedule = None
+    if track:
+        # Line IDs and angles can repeat within one volley. Match the live
+        # slot only while age advances with the stage clock. There is no
+        # known expiry; use the timer range rather than a fixed horizon.
+        schedule = LaserSchedule(track, -age, 2**31 - age, 0, width, growth, limit, Point(dx, dy), inset)
+    return EnemyLaser(x, y, width, length, angle, schedule=schedule)
 
 
 def project(raw: Snapshot) -> Observation:
@@ -135,9 +152,7 @@ def project(raw: Snapshot) -> Observation:
                         dx, dy, bool(flags & 0x10))
             for bx, by, w, h, dx, dy, flags, enabled in bullets if enabled
         ),
-        # The current policy uses a quarter-width on each side of the axis.
-        enemy_lasers=tuple(EnemyLaser(lx, ly, width * 2, length, angle)
-                           for lx, ly, width, length, angle, _, _ in lasers),
+        enemy_lasers=tuple(_laser(row) for row in lasers),
         pickups=tuple(
             Pickup(ix, iy, fragment if kind == 4 else _EFFECTS.get(kind, PickupEffect.NONE))
             for ix, iy, kind, _ in items

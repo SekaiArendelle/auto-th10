@@ -460,6 +460,25 @@ class ScheduledBeam:
 Beam = Segment | ScheduledBeam
 
 
+def _extension_motion(laser: EnemyLaser, frames: int) -> tuple[float, float]:
+    """Native displacement, excluding drift inferred from adjacent samples."""
+    plan = laser.schedule
+    assert plan is not None and plan.velocity is not None
+    remaining = max(0.0, plan.max_length - laser.height)
+    if remaining and plan.growth > 0:
+        # Geometry arrives as float32; trimming can put an integral tick
+        # count just above its boundary. Bound cancellation by one float32
+        # relative rounding unit, while retaining at least one growth tick.
+        rounding = (abs(plan.max_length) + abs(laser.height)) * 2**-23
+        wait = max(1, math.ceil((remaining - rounding) / plan.growth))
+    else:
+        wait = frames if remaining else 0
+    moving = max(0, frames - wait)
+    inset = min(remaining, plan.growth * frames) * plan.growth_inset
+    return (plan.velocity.x * moving + math.cos(laser.radian) * inset,
+            plan.velocity.y * moving + math.sin(laser.radian) * inset)
+
+
 def _scheduled(
     laser: EnemyLaser, prior: EnemyLaser | None, elapsed: int, horizon: int,
     player: Point, reach: float,
@@ -478,10 +497,17 @@ def _scheduled(
             and prior.schedule.start - elapsed == plan.start):
         dx, dy = (laser.x - prior.x) / elapsed, (laser.y - prior.y) / elapsed
         spin = math.remainder(laser.radian - prior.radian, math.tau) / elapsed
+        if plan.velocity is not None and prior.schedule.velocity is not None:
+            native_x, native_y = _extension_motion(prior, elapsed)
+            dx -= native_x / elapsed
+            dy -= native_y / elapsed
     ux, uy = math.cos(laser.radian), math.sin(laser.radian)
     rx, ry = player.x - laser.x, player.y - laser.y
     # At most length * |delta angle| of transverse travel, even across +/-pi.
-    sweep = (math.hypot(dx, dy) + abs(spin) * plan.max_length) * (stop - 1)
+    native_speed = 0.0
+    if plan.velocity is not None:
+        native_speed = math.hypot(plan.velocity.x, plan.velocity.y) + abs(plan.growth * plan.growth_inset)
+    sweep = (math.hypot(dx, dy) + native_speed + abs(spin) * plan.max_length) * (stop - 1)
     if abs(rx * uy - ry * ux) > reach + sweep + max(laser.width, plan.full_width) / 4:
         return None
     segments = []
@@ -496,7 +522,9 @@ def _scheduled(
             # of projected width is conservative for the wide-beam inset.
             width = laser.width if not age else width * age / plan.widening
         length = min(plan.max_length, laser.height + plan.growth * frame)
-        segments.append((laser.x + dx * frame, laser.y + dy * frame, ux, uy, length, width / 4, 0.0))
+        native_x, native_y = _extension_motion(laser, frame) if plan.velocity is not None else (0.0, 0.0)
+        segments.append((laser.x + dx * frame + native_x, laser.y + dy * frame + native_y,
+                         ux, uy, length, width / 4, 0.0))
     return ScheduledBeam(first, tuple(segments))
 
 

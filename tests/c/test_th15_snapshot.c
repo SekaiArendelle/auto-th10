@@ -180,8 +180,12 @@ int main(void) {
     PUT(0xa004, 0x8000c);
     PUT(0xa008, 0xb000);
     PUT(0xa080, 17);
+    PUT(0xa044, 47);
+    memcpy(memory + 0x4e73e8, &(float){0.5f}, 4);
+    memcpy(memory + 0xa078, &(float){6}, 4);
+    memcpy(memory + 0xa5e4, &(float){300}, 4);
     const float angle = 1.57079632679f;
-    memcpy(memory + 0xa054, (float[]){10, 20, 0, 0, 0, 0, angle, 100, 40}, 36);
+    memcpy(memory + 0xa054, (float[]){10, 20, 0, 6, -1, 0, angle, 100, 40}, 36);
     PUT(0xb000, 0x4cc8f8);
     PUT(0xb004, 0xa000);
     PUT(0xb008, 0xc000);
@@ -200,6 +204,10 @@ int main(void) {
     th15_laser *laser = s.lasers.data;
     CHECK(laser[0].kind == TH15_LASER_LINE && laser[0].id == 17 && laser[0].angle == angle &&
           fabsf(laser[0].x - 10) < 0.001f && laser[0].y == 30 && laser[0].width == 12 && laser[0].length == 80);
+    CHECK(laser[0].track == 0xa000 && laser[0].age == 47 && laser[0].max_length == 240 &&
+          fabsf(laser[0].growth - 2.4f) < 0.001f);
+    CHECK(laser[0].dx == 3 && laser[0].dy == -0.5f && laser[0].growth_inset == 0.125f);
+    CHECK(!laser[1].track && !laser[2].track);
     CHECK(laser[1].kind == TH15_LASER_INFINITE && laser[1].x == 12 && laser[1].y == 15 && laser[1].width == 14 &&
           laser[1].length == 90);
     CHECK(laser[2].kind == TH15_LASER_CURVE && laser[2].id == 34 && laser[2].x == 16 && laser[2].width == 10 &&
@@ -226,6 +234,29 @@ int main(void) {
     PUT(0xb010, 3);
     CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.lasers.size == 3 && s.lasers.data == laser);
     CHECK(laser[0].length == 100 && laser[0].x == 10 && laser[0].y == 20);
+    CHECK(laser[0].growth == 3 && laser[0].max_length == 300);
+    memcpy(memory + 0xa5e4, &(float){100}, 4);
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && laser[0].growth == 0 && laser[0].max_length == 100);
+    CHECK(laser[0].growth_inset == 0 && laser[0].dx == 3 && laser[0].dy == -0.5f);
+    PUT(0xa608, 0);
+    memcpy(memory + 0xa070, &(float){303}, 4);
+    memcpy(memory + 0xa5e4, &(float){303}, 4);
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && laser[0].growth == 0 &&
+          laser[0].max_length == laser[0].length);
+    PUT(0xa608, 2);
+    memcpy(memory + 0xa070, &(float){100}, 4);
+    memcpy(memory + 0xa5e4, &(float){100}, 4);
+    for (unsigned i = 0; i < 5; ++i) {
+        const uintptr_t address[] = {0xa060, 0xa064, 0xa078, 0xa5e4, 0x4e73e8};
+        float saved;
+        memcpy(&saved, memory + address[i], 4);
+        memcpy(memory + address[i], &(float){NAN}, 4);
+        CHECK(th15_read_snapshot(&session, &s).tag == TH15_INVALID_DATA && !s.lasers.size);
+        memcpy(memory + address[i], &saved, 4);
+        fault = address[i];
+        CHECK(th15_read_snapshot(&session, &s).tag == TH15_WIN32_ERROR && !s.lasers.size);
+        fault = 0;
+    }
     partial_reads = 2;
     CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && !partial_reads && s.lasers.size == 3);
     partial_reads = 4;
