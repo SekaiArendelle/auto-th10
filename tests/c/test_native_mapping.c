@@ -338,6 +338,18 @@ int main(void) {
         .value.allocation_failed = {.array = (th10_snapshot_array)999},
     }));
     check_message(PyExc_MemoryError, "unknown array", "snapshot: an invalid array has a fallback");
+    for (size_t i = 0; i < 2; ++i) {
+        th10_snapshot_array array = i == 0 ? TH10_SNAPSHOT_ENEMIES : TH10_SNAPSHOT_ENEMY_LASERS;
+        RAISE(raise_snapshot_result((th10_snapshot_result){
+            .tag = TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED,
+            .value.list_limit_exceeded = {.array = array, .limit = 4096, .unread_node = 0x1234ABCD},
+        }));
+        check_message(PyExc_RuntimeError, i == 0 ? "enemies" : "enemy lasers",
+                      "snapshot: unterminated list names the array");
+        check_message(PyExc_RuntimeError, "4096 nodes", "snapshot: list limit is preserved");
+        check_message(PyExc_RuntimeError, "unread node 0x1234abcd",
+                      "snapshot: unread node is preserved without a Win32 read failure");
+    }
     RAISE(raise_snapshot_result((th10_snapshot_result){.tag = TH10_SNAPSHOT_SUCCESS}));
     check_exception(PyExc_SystemError, "snapshot: a success in an error mapper is a binding bug");
     RAISE(raise_snapshot_result((th10_snapshot_result){.tag = (th10_snapshot_result_tag)999}));
