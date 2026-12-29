@@ -333,6 +333,13 @@ shared evasive policy:
 pixi run python -m training.evaluate --game th15 --policy evasive --max-steps 900 --trace runs/play15.jsonl
 ```
 
+The shared evasive policy can request a predictive bomb or rescue a confirmed
+hit. TH15 1.00b accepts rescue on player state 4 ticks 0 through 7, subject to
+stock and the game's bomb gate. This is separate from collision immunity. The
+trace records requests and input, not proof of success: check the stock drop
+and return to normal play. Fragments and full bombs both count as reserve
+pickups; only completed bombs are spendable.
+
 This runs one attempt across stages. The evaluator releases keys during loading
 and continues from the next stage's observation without pausing or reporting
 `clear`. A chapter failure ends the attempt as `game_over` without confirming

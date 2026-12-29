@@ -29,6 +29,20 @@ enum {
      * -> (184,400) -> (-6,400) and base 2.0 on the same player. */
     PLAYER = 0x4e9bb8,
     POSITION = 0x618,
+    /* 0x454a70 dispatches by state and tests age < 8 before rescue.
+     * Stage 4 chapter 4, clocks 5283..5291: state 4, age 0..8,
+     * immunity 6..0 (checked separately at collision); then state 2. */
+    PLAYER_STATE = 0x16220,
+    STATE_AGE = 0x630,
+    INVULNERABILITY = 0x16284,
+    /* 0x414a80 checks these before 0x414900 consumes stock. Live
+     * Stage 4: inactive, HUD gate 0, enemy count 4 on the hit frame;
+     * X at 5283 -> active 1, stock 7 -> 6 and immunity 40 at 5284. */
+    BOMB_MANAGER = 0x4e9a68,
+    BOMB_ACTIVE = 0x24,
+    HUD = 0x4e9a8c,
+    HUD_BLOCKED = 0x1b8,
+    ENEMY_COUNT = 0x18c,
     PARAMETERS = 0x2c008,
     RADIUS = 4,
     /* 0x4254d0 list and 0x415d90 targeting filter. Frame 253: node
@@ -404,7 +418,8 @@ static th15_result items(const th15_session *session, uint32_t manager, th15_ite
 
 static th15_result read_snapshot(const th15_session *session, th15_snapshot *out, bool include_items) {
     th15_result failure;
-    uint32_t player, parameters, targets, shots, beams, drops;
+    uint32_t player, parameters, targets, shots, beams, drops, bomb, hud;
+    int active, blocked, count;
     float pos[2];
     if (!out)
         return (th15_result){.tag = TH15_INVALID_ARGUMENT};
@@ -426,6 +441,17 @@ static th15_result read_snapshot(const th15_session *session, th15_snapshot *out
     if (!isfinite(pos[0]) || !isfinite(pos[1]) || !isfinite(out->base_radius) || out->base_radius <= 0) {
         failure = invalid("Invalid player geometry");
         goto failed;
+    }
+    if (!READ(player + PLAYER_STATE, out->player_state) || !READ(player + STATE_AGE, out->state_age) ||
+        !READ(player + INVULNERABILITY, out->invulnerability) || !READ(BOMB_MANAGER, bomb) || !READ(HUD, hud))
+        goto failed;
+    /* A missing gate manager disables bombs but does not invalidate geometry. */
+    if (bomb && hud) {
+        if (!READ(bomb + BOMB_ACTIVE, active) || !READ(hud + HUD_BLOCKED, blocked) ||
+            !READ(targets + ENEMY_COUNT, count))
+            goto failed;
+        /* 0x414a80 rejects 1, but 0x414900 requires exactly zero to start. */
+        out->bomb_gate = active == 0 && !blocked && count != 0;
     }
     out->x = pos[0];
     out->y = pos[1];

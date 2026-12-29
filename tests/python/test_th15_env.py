@@ -4,11 +4,12 @@ from unittest import mock
 
 from auto_th import Action, ContactEnemy, EnemyLaser, PickupEffect
 from auto_th15 import Th15Env, env, session
+from training.policy import EvasivePolicy
 
 
 PAUSED = session.Status(100, 1, 2, 0, 0x100, True, 1, 6, 0)
 PLAYING = replace(PAUSED, clock=101, menu=0, page=0)
-SNAPSHOT: session.Snapshot = (100, 125, 400, 2, 1, 0, 400, (), (), (), (), ())
+SNAPSHOT: session.Snapshot = (100, 125, 400, 2, 1, 0, 400, (), (), (), (), (), (1, 101, 0, True))
 
 
 class Th15ProjectionTests(unittest.TestCase):
@@ -20,6 +21,7 @@ class Th15ProjectionTests(unittest.TestCase):
             ((1, 2, 4, 0, 3, 4, 0x10, True), (0, 0, 10, 10, 0, 0, 0, False)),
             ((5, 10, 12, 70, 0.5, 7, 1),),
             ((3, 4, 3, 4),),
+            SNAPSHOT[-1],
         ))
         self.assertEqual(observation.score, 1000)
         self.assertEqual(observation.inventory.power, 1.25)
@@ -27,13 +29,46 @@ class Th15ProjectionTests(unittest.TestCase):
         bullet, = observation.enemy_bullets
         self.assertEqual((bullet.width, bullet.height, bullet.dx, bullet.dy, bullet.circular), (8, 8, 3, 4, True))
         self.assertEqual(observation.enemy_lasers, (EnemyLaser(5, 10, 24, 70, 0.5),))
-        self.assertEqual(observation.pickups[0].effects, PickupEffect.POWER)
+        self.assertEqual(observation.pickups[0].effects, PickupEffect.POWER | PickupEffect.SCORE)
+
+    def test_bomb_fragments_and_full_bombs_are_not_power(self) -> None:
+        items = tuple((0, 400, kind, 1) for kind in (1, 2, 3, 4, 5, 6, 7, 8, 99))
+        view = session.project((*SNAPSHOT[:-2], items, SNAPSHOT[-1]))
+        self.assertEqual([p.effects for p in view.pickups], [
+            PickupEffect.POWER | PickupEffect.SCORE, PickupEffect.SCORE, PickupEffect.POWER | PickupEffect.SCORE,
+            PickupEffect.LIFE, PickupEffect.LIFE, PickupEffect.BOMB_RESERVE, PickupEffect.BOMB_RESERVE,
+            PickupEffect.POWER, PickupEffect.NONE,
+        ])
+
+        capped = session.project((*SNAPSHOT[:3], 8, *SNAPSHOT[4:-2], items, SNAPSHOT[-1]))
+        self.assertTrue(capped.pickups[3].replenishes_bomb_reserve)
+        self.assertFalse(capped.pickups[4].replenishes_bomb_reserve)
 
     def test_contact_only_hazard_and_custom_contact_aim_point(self) -> None:
         raw = (*SNAPSHOT[:7], ((10, 80, 0),), ((0, 50, 8, 8, 0), (10, 80, 8, 8, 2)), *SNAPSHOT[9:])
         self.assertEqual(session.project(raw).enemies, (
             ContactEnemy(0, 50, 8, 8, 4), ContactEnemy(10, 80, 0, 0, None),
         ))
+
+    def test_rescue_window_and_bomb_gate(self) -> None:
+        for state, age, gate, stock, remaining, ready in (
+            (1, 101, True, 1, 0, True),
+            (4, 0, True, 1, 8, True),
+            (4, 7, True, 1, 1, True),
+            (4, 8, True, 1, 0, False),
+            (4, -1, True, 1, 0, False),
+            (4, 1, False, 1, 7, False),
+            (4, 1, True, 0, 7, True),
+            (2, 1, True, 1, 0, False),
+        ):
+            with self.subTest(state=state, age=age, gate=gate, stock=stock):
+                raw = (*SNAPSHOT[:4], stock, *SNAPSHOT[5:-1], (state, age, 6 - age, gate))
+                view = session.project(raw)
+                self.assertEqual(view.inventory.deathbomb_frames, remaining)
+                self.assertEqual(view.inventory.bomb_ready, ready)
+                self.assertEqual(view.inventory.invulnerable_frames, max(0, 6 - age))
+                action = EvasivePolicy().decide(view)
+                self.assertEqual(bool(action & Action.BOMB), bool(remaining and ready and stock))
 
     def test_sampling_retries_on_frame_boundary(self) -> None:
         native = mock.Mock()

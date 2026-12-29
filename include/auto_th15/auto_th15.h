@@ -157,6 +157,10 @@ typedef struct {
     int power, max_power; /**< Hundredths. */
     int lives; /**< Native count, not usable lives in Pointdevice. */
     int bombs; /**< Spell card stock. */
+    int player_state; /**< Native action state: 1 normal, 4 hit pending, 2 death. */
+    int state_age; /**< Current tick of the native player state timer. */
+    int invulnerability; /**< Native collision immunity countdown, not the rescue timer. */
+    bool bomb_gate; /**< Engine bomb check, excluding player state and stock. */
     th15_enemy_array enemies; /**< Aim targets. */
     th15_contact_array contacts; /**< Enemy contact candidates. */
     th15_bullet_array bullets; /**< Enemy projectiles. */

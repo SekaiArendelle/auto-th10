@@ -54,7 +54,17 @@ class Frame:
 
 # Logical boundaries and axis speeds for the tested Easy Pointdevice shot.
 _MOVEMENT = Movement(4.5, 2.0, 184, 32, 432)
-_EFFECTS = {1: PickupEffect.POWER, 2: PickupEffect.SCORE, 3: PickupEffect.POWER}
+# Item collection switch at 0x43feca. Six advances the fragment counter
+# (0x44fbc0), seven grants a full bomb (0x44fb80); power is separate.
+_EFFECTS = {
+    1: PickupEffect.POWER | PickupEffect.SCORE,
+    2: PickupEffect.SCORE,
+    3: PickupEffect.POWER | PickupEffect.SCORE,
+    5: PickupEffect.LIFE,
+    6: PickupEffect.BOMB_RESERVE,
+    7: PickupEffect.BOMB_RESERVE,
+    8: PickupEffect.POWER,
+}
 
 
 def status(session: _native.Session) -> Status:
@@ -85,11 +95,18 @@ type Snapshot = tuple[
     tuple[tuple[float, float, float, float, float, float, int, bool], ...],
     tuple[tuple[float, float, float, float, float, int, int], ...],
     tuple[tuple[float, float, int, int], ...],
+    tuple[int, int, int, bool],
 ]
 
 
 def project(raw: Snapshot) -> Observation:
-    score, power, maximum, lives, bombs, x, y, targets, contacts, bullets, lasers, items = raw
+    score, power, maximum, lives, bombs, x, y, targets, contacts, bullets, lasers, items, defense = raw
+    state, age, immunity, gate = defense
+    # 0x454a70 accepts X in state 1 or on ticks 0..7 of state 4. The
+    # collision immunity timer expires earlier and must not gate rescue.
+    remaining = 8 - age if state == 4 and 0 <= age < 8 else 0
+    # 0x44fa60 converts a life fragment into a bomb fragment at the life cap.
+    fragment = PickupEffect.BOMB_RESERVE if lives >= 8 else PickupEffect.LIFE
     enemies: list[Rect] = []
     contact_positions: set[tuple[float, float]] = set()
     # The shared policy uses the same entries for aim and contact. Keep
@@ -106,7 +123,11 @@ def project(raw: Snapshot) -> Observation:
     enemies.extend(ContactEnemy(tx, ty, 0, 0, None) for tx, ty, _ in targets if (tx, ty) not in contact_positions)
     return Observation(
         player=Point(x, y),
-        inventory=Inventory(lives, power / 100, maximum / 100, bombs),
+        inventory=Inventory(
+            lives, power / 100, maximum / 100, bombs,
+            bomb_ready=gate and (state == 1 or remaining > 0),
+            deathbomb_frames=remaining, invulnerable_frames=max(0, immunity),
+        ),
         score=score * 10,
         enemies=tuple(enemies),
         enemy_bullets=tuple(
@@ -117,6 +138,9 @@ def project(raw: Snapshot) -> Observation:
         # The current policy uses a quarter-width on each side of the axis.
         enemy_lasers=tuple(EnemyLaser(lx, ly, width * 2, length, angle)
                            for lx, ly, width, length, angle, _, _ in lasers),
-        pickups=tuple(Pickup(ix, iy, _EFFECTS.get(kind, PickupEffect.NONE)) for ix, iy, kind, _ in items),
+        pickups=tuple(
+            Pickup(ix, iy, fragment if kind == 4 else _EFFECTS.get(kind, PickupEffect.NONE))
+            for ix, iy, kind, _ in items
+        ),
         movement=_MOVEMENT,
     )

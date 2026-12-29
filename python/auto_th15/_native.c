@@ -166,8 +166,9 @@ static PyObject *snapshot_value(const th15_snapshot *s) {
             goto done;
         PyTuple_SET_ITEM(items, i, row);
     }
-    result = Py_BuildValue("(IiiiiffOOOOO)", s->score, s->power, s->max_power, s->lives, s->bombs, s->x, s->y, enemies,
-                           contacts, bullets, lasers, items);
+    result = Py_BuildValue("(IiiiiffOOOOO(iiiO))", s->score, s->power, s->max_power, s->lives, s->bombs, s->x, s->y,
+                           enemies, contacts, bullets, lasers, items, s->player_state, s->state_age, s->invulnerability,
+                           s->bomb_gate ? Py_True : Py_False);
 done:
     Py_XDECREF(items);
     Py_XDECREF(lasers);

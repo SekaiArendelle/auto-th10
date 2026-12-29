@@ -239,10 +239,12 @@ int main(int argc, char **argv) {
         if (ok) {
             print_state(state);
             printf(
-                "score_tens=%lu power=%d/%d player=(%.2f, %.2f) base_radius=%.2f raw_lives=%d bombs=%d enemies=%zu "
+                "score_tens=%lu power=%d/%d player=(%.2f, %.2f) base_radius=%.2f raw_lives=%d bombs=%d "
+                "player_state=%d age=%d immunity=%d bomb_gate=%d enemies=%zu "
                 "contacts=%zu bullets=%zu lasers=%zu items=%zu\n",
                 (unsigned long)snapshot.score, snapshot.power, snapshot.max_power, snapshot.x, snapshot.y,
-                snapshot.base_radius, snapshot.lives, snapshot.bombs, snapshot.enemies.size, snapshot.contacts.size,
+                snapshot.base_radius, snapshot.lives, snapshot.bombs, snapshot.player_state, snapshot.state_age,
+                snapshot.invulnerability, snapshot.bomb_gate, snapshot.enemies.size, snapshot.contacts.size,
                 snapshot.bullets.size, snapshot.lasers.size, snapshot.items.size);
         }
     }
