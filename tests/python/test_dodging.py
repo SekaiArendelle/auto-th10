@@ -7,6 +7,7 @@ from auto_th10 import Action, Point
 from auto_th10.types import TH10_MOVEMENT
 from fakes import make_bullet, make_enemy, make_laser, make_snapshot
 from training import dodging
+from training.policy import EvasivePolicy
 
 
 class BoxesFromTests(unittest.TestCase):
@@ -159,6 +160,104 @@ class BoxesFromTests(unittest.TestCase):
         boxes = dodging.boxes_from(snapshot, limit=1)
 
         self.assertEqual(len(boxes), 2)
+
+
+class RectanglePriorityTests(unittest.TestCase):
+    def test_elongated_incoming_rectangle_ranks_before_static_decoys(self) -> None:
+        bullet = replace(make_bullet(20, 300, dx=-10, dy=10), width=8, height=200)
+        decoys = tuple(make_bullet(-10 - i * 0.001, 390, size=8, dx=0, dy=0) for i in range(24))
+        view = make_snapshot(player=(0, 390), enemy_bullets=decoys + (bullet,)).to_observation()
+        hazard = dodging.box(20, 300, 4, 100, dx=-10, dy=10)
+
+        self.assertEqual(dodging._priority(hazard, 0, 390, 12, Point(0, 0), ()), (-4, 2))
+        self.assertEqual(dodging.survival(
+            0, 390, 0, 0, (hazard,), movement=view.movement, horizon=12, margin=0,
+        )[0], 2)
+        selected = dodging.boxes_from(view)
+        self.assertEqual(len(selected), 24)
+        self.assertEqual(selected[0], hazard)
+        self.assertEqual([b[0] for b in selected[1:]], [b.x for b in decoys[:23]])
+
+    def test_rectangle_minimum_matches_frame_scan_across_axes_and_drift(self) -> None:
+        # Include elongated shapes on either axis, receding and stationary
+        # hazards, plateaus, horizon endpoints, and nonzero player drift.
+        for w, h in ((4, 100), (100, 4), (4, 4)):
+            for rx, ry in ((20, -90), (-90, 20), (0, 0), (70, -60)):
+                for dx, dy in ((-10, 10), (10, -10), (0, 10), (10, 0), (0, 0), (0.3, -1.7)):
+                    for drift in (Point(0, 0), Point(2, -1)):
+                        for horizon in (0, 1, 2, 7, 12, 60):
+                            hazard = dodging.box(rx, 390 + ry, w, h, dx=dx, dy=dy)
+                            expected = min(
+                                (max(abs(rx + (dx - drift.x) * t) - w,
+                                     abs(ry + (dy - drift.y) * t) - h), t)
+                                for t in range(horizon + 1)
+                            )
+                            with self.subTest(hazard=hazard, drift=drift, horizon=horizon):
+                                self.assertEqual(
+                                    dodging._priority(hazard, 0, 390, horizon, drift, ()), expected,
+                                )
+
+    def test_clipped_rectangle_path_matches_survival_wall_slide(self) -> None:
+        x, y = 182, 430
+        drift = Point(3, 2)
+        clipped = tuple((min(184, x + drift.x * t), min(432, y + drift.y * t)) for t in range(13))
+        for w, h, dx, dy in ((4, 100, -10, 10), (100, 4, 10, -10), (4, 100, 10, 0)):
+            hazard = dodging.box(204, 340, w, h, dx=dx, dy=dy)
+            expected = min(
+                (max(abs(204 + dx * t - px) - w, abs(340 + dy * t - py) - h), t)
+                for t, (px, py) in enumerate(clipped)
+            )
+            self.assertEqual(dodging._priority(hazard, x, y, 12, drift, clipped), expected)
+
+    def test_circle_priority_retains_continuous_approach_and_growth(self) -> None:
+        hazard = dodging.box(20, 300, 4, 4, dx=-10, dy=10, circular=True)
+        clearance, t = dodging._priority(hazard, 0, 390, 12, Point(0, 0), ())
+        self.assertEqual(t, 5.5)
+        self.assertAlmostEqual(clearance, math.hypot(-35, -35) - 4)
+        growing = dodging.box(20, 300, 4, 4, dx=-10, dy=10, circular=True, growth=2)
+        expected = min((math.hypot(20 - 10 * t, -90 + 10 * t) - 4 - 2 * min(t, 8), t)
+                       for t in range(13))
+        self.assertEqual(dodging._priority(growing, 0, 390, 12, Point(0, 0), ()), expected)
+        drift = Point(2, -1)
+        clearance, t = dodging._priority(hazard, 0, 390, 12, drift, ())
+        expected_t = -(20 * -12 - 90 * 11) / (12 ** 2 + 11 ** 2)
+        self.assertAlmostEqual(t, expected_t)
+        self.assertAlmostEqual(clearance, math.hypot(20 - 12 * t, -90 + 11 * t) - 4)
+        clipped = tuple((min(184, 182 + 3 * t), min(432, 430 + 2 * t)) for t in range(13))
+        expected = min((math.hypot(20 - 10 * t - px, 300 + 10 * t - py) - 4 - 2 * min(t, 8), t)
+                       for t, (px, py) in enumerate(clipped))
+        self.assertEqual(dodging._priority(growing, 182, 430, 12, Point(3, 2), clipped), expected)
+
+    def test_capped_policy_first_action_and_closed_loop_survive_all_hazards(self) -> None:
+        bullet = replace(make_bullet(20, 300, dx=-10, dy=10), width=8, height=200)
+        decoys = tuple(make_bullet(-10 - i * 0.001, 390, size=8, dx=0, dy=0) for i in range(24))
+        initial = make_snapshot(player=(0, 390), enemy_bullets=decoys + (bullet,)).to_observation()
+        move_mask = Action.LEFT | Action.RIGHT | Action.UP | Action.DOWN | Action.FOCUS
+        moves = {key: (dx, dy) for key, dx, dy in dodging.moves(movement=initial.movement)}
+        for cap in (dodging.MAX_HAZARDS, None):
+            with self.subTest(cap=cap):
+                policy = EvasivePolicy(max_hazards=cap)
+                view = initial
+                for frame in range(12):
+                    action = policy.decide(view)
+                    self.assertFalse(action & Action.BOMB)
+                    vx, vy = moves[action & move_mask]
+                    # Never use the capped set as the collision oracle.
+                    hazards = tuple(dodging.box(b.x, b.y, b.width / 2, b.height / 2, dx=b.dx, dy=b.dy)
+                                    for b in view.enemy_bullets)
+                    if frame == 0:
+                        self.assertEqual(dodging.survival(
+                            view.player.x, view.player.y, vx, vy, hazards,
+                            movement=view.movement, horizon=12, margin=0,
+                        )[0], 13)
+                    hit, px, py = dodging.survival(
+                        view.player.x, view.player.y, vx, vy, hazards,
+                        movement=view.movement, horizon=1, margin=0,
+                    )
+                    self.assertEqual(hit, 2, (frame, action))
+                    view = replace(view, player=Point(px, py), enemy_bullets=tuple(
+                        replace(b, x=b.x + b.dx, y=b.y + b.dy) for b in view.enemy_bullets
+                    ))
 
 
 class LaserPathTests(unittest.TestCase):

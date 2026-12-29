@@ -289,6 +289,23 @@ def _priority(
             (math.hypot(rx + dx * t, ry + dy * t) - w - growth * min(t, GROWTH_FRAMES), t)
             for t in range(horizon + 1)
         )
+    if not circular:
+        # Rectangle clearance is the maximum of four affine functions of
+        # time, hence convex. Find its earliest discrete minimum without
+        # mistaking closest centre approach for closest edge approach.
+        # Include frame zero, as in the clipped and growing-circle paths.
+        if rx * dx >= 0 and ry * dy >= 0:
+            return max(abs(rx) - w, abs(ry) - h), 0
+        lo, hi = 0, horizon
+        while lo < hi:
+            mid = (lo + hi) // 2
+            ax, ay = abs(rx + dx * mid) - w, abs(ry + dy * mid) - h
+            bx, by = abs(rx + dx * (mid + 1)) - w, abs(ry + dy * (mid + 1)) - h
+            if (ax if ax > ay else ay) <= (bx if bx > by else by):
+                hi = mid
+            else:
+                lo = mid + 1
+        return max(abs(rx + dx * lo) - w, abs(ry + dy * lo) - h), lo
     speed_sq = dx * dx + dy * dy
     t = min(horizon, max(0.0, -(rx * dx + ry * dy) / speed_sq)) if speed_sq else 0.0
     rx += dx * t
