@@ -1,4 +1,6 @@
 import unittest
+from ctypes import c_float
+from math import isfinite
 from struct import pack, unpack
 from dataclasses import replace
 from unittest import mock
@@ -130,6 +132,145 @@ class Th15ProjectionTests(unittest.TestCase):
                                 self.assertAlmostEqual(segment[0], expected.x, delta=0.001)
                                 self.assertAlmostEqual(segment[1], expected.y)
                                 self.assertAlmostEqual(segment[4], expected.height, delta=0.001)
+
+    def test_infinite_schedule_against_native_update_order(self) -> None:
+        # Synthetic oracle transcribed from 4459d6..445a97 and manager
+        # 441873..4418ca, NOT from the schedule arithmetic under test.
+        # Each sample is AFTER the manager advances the phase clocks.
+        def reduced(width: float) -> float:
+            return (c_float(width / 2).value if width <= 32 else
+                    c_float(width - c_float(c_float(width + 16).value / 3).value).value)
+
+        for warning, ramp, active, fade in ((-1, -1, -1, -1), (0, 0, 0, 0), (2, 0, 0, 2), (0, 1, 1, 0),
+                                             (2, 3, 4, 2), (20, 30, 60, 30)):
+            for full in (8, 31, 32, 33, 48, 96, 106):
+                phase, timer, width = 3, 0, 2.0
+                samples: list[session.LaserRow | None] = []
+                for _ in range(max(0, warning) + max(1, ramp) + max(0, active) + max(0, fade) + 12):
+                    samples.append(session.LaserRow(
+                        0, 400, reduced(width), 90, 0, 0, 1, 0xb000, 0, 0, 0, 0, 0, 0,
+                        phase, timer, float(timer), warning, ramp, active, fade, full, width, 1,
+                    ) if phase else None)
+                    if phase == 3:
+                        if timer >= warning:
+                            phase, timer = 4, 0  # Width retained; no fallthrough.
+                    else:
+                        if phase == 4:
+                            if timer < ramp:
+                                width = c_float(c_float(full * float(timer)).value / c_float(ramp).value).value
+                            else:
+                                phase, timer, width = 2, 0, full
+                        if phase == 2 and timer >= active:
+                            phase, timer = 5, 0  # Fallthrough, including active=0.
+                        if phase == 5:
+                            if timer >= fade:
+                                phase = 0
+                            else:
+                                width = c_float(full - c_float(
+                                    c_float(full * float(timer)).value / c_float(fade).value).value).value
+                    timer += 1
+
+                def view(index: int) -> Observation:
+                    row = samples[index]
+                    return session.project((*SNAPSHOT[:10], (row,) if row else (), *SNAPSHOT[11:]))
+
+                for index, row in enumerate(samples[:-8]):
+                    if row is None:
+                        continue
+                    current = view(index)
+                    laser, = current.enemy_lasers
+                    self.assertEqual(laser.active, row.phase in (2, 4))
+                    self.assertEqual(laser.width, row.width * 2)
+                    for elapsed in (0, 1, 5, 40):
+                        prior = view(index - elapsed).enemy_lasers if 0 < elapsed <= index else ()
+                        paths = dodging.laser_paths(current, prior, elapsed, 8, 0)
+                        for frame in range(1, 9):
+                            expected = samples[index + frame]
+                            collides = expected is not None and expected.phase in (2, 4)
+                            with self.subTest(timing=(warning, ramp, active, fade), full=full,
+                                              index=index, elapsed=elapsed, frame=frame):
+                                self.assertEqual(dodging.beam_hit(paths, 40, 400, frame, 0), collides)
+                                if collides:
+                                    # Reduced-width interpolation is conservative,
+                                    # not an exact native width model for wide beams.
+                                    self.assertTrue(dodging.beam_hit(paths, 40, 400 + expected.width / 2,
+                                                                    frame, 0))
+                                    self.assertGreaterEqual(paths[0].segments[frame - paths[0].first][5],
+                                                            expected.width / 2)
+                                else:
+                                    self.assertFalse(dodging.beam_hit(paths, 40, 400, frame, 0))
+
+    def test_infinite_float32_target_boundary_active_and_warning(self) -> None:
+        # Actual native half width, not the ideal real-number reduction.
+        point_y = 29.33333396911621
+        for phase, timer, future in ((2, 1, 1), (3, 0, 33)):
+            row = session.LaserRow(0, 0, 58.66666793823242, 90, 0, 0, 1, 0xb000,
+                                   0, 0, 0, 0, 0, 0,
+                                   phase, timer, float(timer), 2, 30, 60, 30, 96, 96, 1)
+            if phase == 3:
+                row = row._replace(width=1, raw_width=2)
+            view = session.project((*SNAPSHOT[:5], 40, point_y, *SNAPSHOT[7:10],
+                                    (row,), *SNAPSHOT[11:]))
+            paths = dodging.laser_paths(view, (), 0, future, 0)
+            with self.subTest(phase=phase):
+                self.assertTrue(dodging.beam_hit(paths, 40, point_y, future, 0))
+
+    def test_infinite_float32_ramp_envelope_without_tolerance(self) -> None:
+        # Independent instruction-level oracle, including int->float divisor.
+        def reduce_native(width: float) -> float:
+            if width < 32:
+                return c_float(width * 0.5).value
+            added = c_float(width + 16).value
+            divided = c_float(added / 3).value
+            return c_float(width - divided).value
+
+        for full in (0, 2**-149, 2**-126, 0.1, 31, 32, 33, 48, 96, 106, 1e30, 3.4e38):
+            full = c_float(full).value
+            for ramp in (1, 2, 3, 7, 30, 127, 257, 65537, 16777217, 2147483647):
+                # Include all small ramp ticks, threshold neighbours and
+                # scattered large ticks, without constructing billion-frame paths.
+                ticks = set(range(min(ramp, 260))) | {ramp // 2, ramp - 1, ramp}
+                target = session._infinite_width(full, ramp)
+                self.assertTrue(isfinite(target))
+                for tick in sorted(ticks):
+                    time = c_float(tick).value
+                    product = c_float(full * time).value
+                    visual = full if tick == ramp else c_float(product / c_float(ramp).value).value
+                    reduced = reduce_native(visual)
+                    # Overflow in the actual native product leads to inf-inf
+                    # (NaN), not a finite collision width to enclose.
+                    if not isfinite(reduced):
+                        continue
+                    shared_half = target * min(1, time / ramp) / 4
+                    with self.subTest(full=full, ramp=ramp, tick=tick):
+                        self.assertGreaterEqual(shared_half, reduced / 2)
+                if full == 0:
+                    self.assertEqual(target, 0)
+                elif full >= 31:
+                    # Only numerical rounding slack, not a hidden pixel margin.
+                    self.assertLess(target - 2 * reduce_native(full), full * 0.000002)
+
+    def test_infinite_nonunit_or_divergent_clocks_keep_future_envelope(self) -> None:
+        for speed, time in ((0, 7.0), (0.5, 7.5), (2, 7.0), (1, 7.25)):
+            row = session.LaserRow(0, 400, 1, 90, 0, 0, 1, 0xb000, 0, 0, 0, 0, 0, 0,
+                                   3, 7, time, 20, 30, 60, 30, 48, 2, speed)
+            observation = session.project((*SNAPSHOT[:10], (row,), *SNAPSHOT[11:]))
+            laser, = observation.enemy_lasers
+            self.assertFalse(laser.active)
+            self.assertEqual((laser.schedule.start, laser.schedule.end, laser.schedule.widening), (1, 2**31, 0))
+            paths = dodging.laser_paths(observation, (), 0, 60, 0)
+            self.assertTrue(dodging.beam_hit(paths, 40, 408, 1, 0))
+            self.assertTrue(dodging.beam_hit(paths, 40, 408, 60, 0))
+
+    def test_infinite_overdue_phase_boundaries_and_fade(self) -> None:
+        for phase, timer, start, end in ((3, 25, 1, 91), (4, 35, -34, 61), (2, 65, -94, 1)):
+            row = session.LaserRow(0, 400, 1, 90, 0, 0, 1, 0xb000, 0, 0, 0, 0, 0, 0,
+                                   phase, timer, float(timer), 20, 30, 60, 30, 48, 2, 1)
+            plan = session._laser(row).schedule
+            self.assertEqual((plan.start, plan.end), (start, end))
+        fade = row._replace(phase=5)
+        self.assertFalse(session._laser(fade).active)
+        self.assertIsNone(session._laser(fade).schedule)
 
     def test_bomb_fragments_and_full_bombs_are_not_power(self) -> None:
         items = tuple((0, 400, kind, 1) for kind in (1, 2, 3, 4, 5, 6, 7, 8, 99))

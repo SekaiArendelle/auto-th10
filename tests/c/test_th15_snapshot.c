@@ -190,6 +190,13 @@ int main(void) {
     PUT(0xb004, 0xa000);
     PUT(0xb008, 0xc000);
     PUT(0xb010, 2);
+    PUT(0xb01c, 7);
+    memcpy(memory + 0xb020, &(float){7}, 4);
+    memcpy(memory + 0xb5fc, &(float){48}, 4);
+    PUT(0xb604, 20);
+    PUT(0xb608, 30);
+    PUT(0xb60c, 60);
+    PUT(0xb610, 30);
     memcpy(memory + 0xb054, (float[]){12, 15, 0, 0, 0, 0, angle, 100, 28}, 36);
     PUT(0xc000, 0x4cc820);
     PUT(0xc004, 0xb000);
@@ -207,7 +214,10 @@ int main(void) {
     CHECK(laser[0].track == 0xa000 && laser[0].age == 47 && laser[0].max_length == 240 &&
           fabsf(laser[0].growth - 2.4f) < 0.001f);
     CHECK(laser[0].dx == 3 && laser[0].dy == -0.5f && laser[0].growth_inset == 0.125f);
-    CHECK(!laser[1].track && !laser[2].track);
+    CHECK(laser[1].track == 0xb000 && !laser[2].track);
+    CHECK(laser[1].phase == 2 && laser[1].timer == 7 && laser[1].phase_time == 7 && laser[1].warning == 20 &&
+          laser[1].widening == 30 && laser[1].active == 60 && laser[1].fade == 30 && laser[1].full_width == 48 &&
+          laser[1].raw_width == 28 && laser[1].clock_rate == 0.5f);
     CHECK(laser[1].kind == TH15_LASER_INFINITE && laser[1].x == 12 && laser[1].y == 15 && laser[1].width == 14 &&
           laser[1].length == 90);
     CHECK(laser[2].kind == TH15_LASER_CURVE && laser[2].id == 34 && laser[2].x == 16 && laser[2].width == 10 &&
@@ -215,6 +225,51 @@ int main(void) {
     CHECK(laser[3].kind == TH15_LASER_CURVE && laser[3].id == 34 && laser[3].angle == angle && laser[3].y == 30);
     PUT(0xb010, 4);
     CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.lasers.size == 4);
+    for (unsigned phase = 3; phase <= 5; ++phase) {
+        PUT(0xb010, phase);
+        memcpy(memory + 0xb074, &(float){0}, 4);
+        CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.lasers.size == 4);
+        CHECK(laser[1].phase == (int)phase && laser[1].track == 0xb000 && laser[1].width == 0 &&
+              laser[1].full_width == 48 && laser[1].length == 90 && laser[1].x == 12 && laser[1].y == 15);
+    }
+    for (unsigned i = 0; i < 5; ++i) {
+        const uintptr_t address[] = {0xb5fc, 0xb074, 0xb020, 0xb01c, 0x4e73e8};
+        uint32_t saved;
+        memcpy(&saved, memory + address[i], 4);
+        if (i != 3)
+            memcpy(memory + address[i], &(float){NAN}, 4);
+        else
+            PUT(address[i], UINT32_MAX);
+        CHECK(th15_read_snapshot(&session, &s).tag == TH15_INVALID_DATA && !s.lasers.size && !s.bullets.size);
+        memcpy(memory + address[i], &saved, 4);
+        fault = address[i];
+        CHECK(th15_read_snapshot(&session, &s).tag == TH15_WIN32_ERROR && !s.lasers.size && !s.bullets.size);
+        fault = 0;
+    }
+    PUT(0xb604, UINT32_MAX);
+    PUT(0xb608, UINT32_MAX);
+    PUT(0xb60c, UINT32_MAX);
+    PUT(0xb610, UINT32_MAX);
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && laser[1].warning == -1 && laser[1].widening == -1 &&
+          laser[1].active == -1 && laser[1].fade == -1);
+    PUT(0xb604, 20);
+    PUT(0xb608, 30);
+    PUT(0xb60c, 60);
+    PUT(0xb610, 30);
+    PUT(0xb010, 3);
+    memcpy(memory + 0xb070, &(float){16}, 4);
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.lasers.size == 3);
+    memcpy(memory + 0xb070, &(float){16.001f}, 4);
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.lasers.size == 4 && laser[1].length > 14.4f &&
+          laser[1].x == 12 && laser[1].y == 15);
+    memcpy(memory + 0xb070, &(float){100}, 4);
+    PUT(0xb00c, 8);
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.lasers.size == 3);
+    PUT(0xb00c, 0);
+    PUT(0xb010, 1);
+    CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.lasers.size == 3);
+    PUT(0xb010, 4);
+    memcpy(memory + 0xb074, &(float){28}, 4);
     unlink_middle_laser = true;
     CHECK(th15_read_snapshot_with_items(&session, &s).tag == TH15_OK && !unlink_middle_laser);
     CHECK(s.bullets.size == 1 && s.items.size == 2 && s.lasers.size == 3);
@@ -231,7 +286,7 @@ int main(void) {
     CHECK(laser_walks == 1 && !s.bullets.size);
     deny_laser_read = false;
     PUT(0xa608, 2);
-    PUT(0xb010, 3);
+    PUT(0xb00c, 8); /* Graze-only gating still excludes timed warnings. */
     CHECK(th15_read_snapshot(&session, &s).tag == TH15_OK && s.lasers.size == 3 && s.lasers.data == laser);
     CHECK(laser[0].length == 100 && laser[0].x == 10 && laser[0].y == 20);
     CHECK(laser[0].growth == 3 && laser[0].max_length == 300);

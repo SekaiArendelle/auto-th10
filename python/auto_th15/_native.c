@@ -151,9 +151,10 @@ static PyObject *snapshot_value(const th15_snapshot *s) {
         goto done;
     for (size_t i = 0; i < s->lasers.size; ++i) {
         const th15_laser *l = &s->lasers.data[i];
-        PyObject *row =
-            Py_BuildValue("(fffffIiIifffff)", l->x, l->y, l->width, l->length, l->angle, l->id, (int)l->kind, l->track,
-                          l->age, l->growth, l->max_length, l->dx, l->dy, l->growth_inset);
+        PyObject *row = Py_BuildValue("(fffffIiIifffffiifiiiifff)", l->x, l->y, l->width, l->length, l->angle, l->id,
+                                      (int)l->kind, l->track, l->age, l->growth, l->max_length, l->dx, l->dy,
+                                      l->growth_inset, l->phase, l->timer, l->phase_time, l->warning, l->widening,
+                                      l->active, l->fade, l->full_width, l->raw_width, l->clock_rate);
         if (!row)
             goto done;
         PyTuple_SET_ITEM(lasers, i, row);

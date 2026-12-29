@@ -1,6 +1,8 @@
 """Sample a TH15 frame and project native geometry for the shared policy."""
 
+from ctypes import c_float
 from dataclasses import dataclass
+from math import inf, nextafter
 
 from auto_th import (
     ContactEnemy, EnemyBullet, EnemyLaser, Inventory, LaserSchedule, Movement, Observation, Pickup,
@@ -8,6 +10,7 @@ from auto_th import (
 )
 
 from . import _native
+from .types import LaserRow
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,9 +92,6 @@ def sample(session: _native.Session) -> Frame:
     raise RuntimeError("TH15 changed frames during every snapshot")
 
 
-type LaserRow = tuple[float, float, float, float, float, int, int, int, int, float, float, float, float, float]
-
-
 type Snapshot = tuple[
     int, int, int, int, int, float, float,
     tuple[tuple[float, float, int], ...],
@@ -103,17 +103,88 @@ type Snapshot = tuple[
 ]
 
 
+def _infinite_width(full: float, ramp: int) -> float:
+    """Enclose native reduction/ramp rounding when native intermediates are finite.
+
+    Extreme widths whose native ramp multiplication overflows are outside this
+    forecast contract; finite input widths alone do not establish that condition.
+    """
+    if full == 0:
+        return 0
+    # 445bb9 ADDSS, 445bbd DIVSS, 445bc5 SUBSS each round to
+    # binary32; the thin branch is one MULSS by 1/2 (445bac).
+    reduced = (c_float(full / 2).value if full <= 32 else
+               c_float(full - c_float(c_float(full + 16).value / 3).value).value)
+    # For finite nonnegative widths AND finite native ramp intermediates,
+    # u=2^-24, eta=2^-149, and:
+    # |native_reduce(w)-ideal_reduce(w)| <= 4*u*w + 2*eta.
+    # Above 32, bound the add/div errors by (2*u+u*u)*(w+16)/3,
+    # then the subtraction error by u times its result; below 32
+    # halving is exact except for <=eta/2 underflow.
+    # Ramp has THREE roundings (445a5b MULSS, 445a64 CVTDQ2PS,
+    # 445a67 DIVSS). At t=time/ramp its visual width is at most
+    # full*t*(1+4*u)+2*eta, since (1+u)^2/(1-u) < 1+4*u.
+    # Ideal reduction is convex, zero at zero, and 1-Lipschitz, so
+    # reduce(full*t) <= t*reduce(full). Combining the two bounds
+    # gives native_reduce(ramp_width) <= t*(ideal_reduce(full)
+    # +9*u*full+5*eta*ramp). Replacing ideal target by its actual
+    # binary32 reduction costs <=4*u*full+2*eta, hence 13 and 7.
+    # t>=1/ramp on positive contact ticks; t=0 has exactly zero width.
+    # This also covers <=32 ramps, where there is NO convexity slack.
+    # Do the bound in binary64, not float32 (large finite inputs must
+    # not overflow just because the envelope exceeds FLT_MAX).
+    # The strict 9*u bound has ample binary64 evaluation slack; round
+    # the final value outward as well. No gameplay/pixel margin added.
+    return nextafter(2 * (reduced + 13 * 2**-24 * full + 7 * 2**-149 * max(1, ramp)), inf)
+
+
+def _infinite_schedule(beam: LaserRow) -> LaserSchedule | None:
+    if beam.phase == 5:
+        return None
+    full_width = _infinite_width(beam.full_width, beam.widening)
+    # 0x441873 advances the clocks AFTER update/collision. At the next
+    # update the sampled timer is tested, not timer+1. Warning -> ramp
+    # retains current width and exits; ramp -> active falls through to
+    # the active check, so active=0 can fade immediately. Even ramp=0
+    # has one ramp contact tick after a warning (unlike an active tick).
+    ramp = max(1, beam.widening)
+    active = max(0, beam.active)  # Signed thresholds <=0 test true at reset.
+    start = 1 - beam.timer
+    if beam.phase == 3:
+        start = max(1, start + beam.warning)
+        end = start + ramp + active
+    elif beam.phase == 4:
+        end = max(1, 1 + beam.widening - beam.timer) + active
+    else:
+        start -= ramp
+        end = max(1, 1 + beam.active - beam.timer)
+    # Shared schedules interpolate reduced width, not native visual width.
+    # The native reduction is convex: this is an upper envelope during
+    # widening, with the operation-rounding bound from _infinite_width.
+    # Separate float/integer clocks or a
+    # non-unit rate cannot be represented faithfully by that primitive.
+    # Retain a full-width future envelope rather than erase the hazard or
+    # assert an unverified activation/expiry. Native motion is NOT supplied:
+    # +5e0 translation, +5f0 rotation and attachment remain unmodeled.
+    if beam.clock_rate != 1 or beam.phase_time != beam.timer:
+        return LaserSchedule(beam.track, 1, 2**31, 0, max(full_width, beam.width * 2), 0, beam.length)
+    return LaserSchedule(beam.track, start, end, ramp, full_width, 0, beam.length)
+
+
 def _laser(row: LaserRow) -> EnemyLaser:
-    x, y, width, length, angle, _, _, track, age, growth, limit, dx, dy, inset = row
-    # The shared policy uses a quarter-width on each side of the axis.
-    width *= 2
+    beam = LaserRow(*row)
+    width = beam.width * 2  # The shared policy uses a quarter-width per side.
     schedule = None
-    if track:
+    active = True
+    if beam.kind == 1 and beam.track:
+        active = beam.phase in (2, 4)
+        schedule = _infinite_schedule(beam)
+    elif beam.kind == 0 and beam.track:
         # Line IDs and angles can repeat within one volley. Match the live
-        # slot only while age advances with the stage clock. There is no
-        # known expiry; use the timer range rather than a fixed horizon.
-        schedule = LaserSchedule(track, -age, 2**31 - age, 0, width, growth, limit, Point(dx, dy), inset)
-    return EnemyLaser(x, y, width, length, angle, schedule=schedule)
+        # slot only while age advances with the stage clock.
+        schedule = LaserSchedule(beam.track, -beam.age, 2**31 - beam.age, 0, width,
+                                 beam.growth, beam.limit, Point(beam.dx, beam.dy), beam.inset)
+    return EnemyLaser(beam.x, beam.y, width, beam.length, beam.angle, active=active, schedule=schedule)
 
 
 def project(raw: Snapshot) -> Observation:
