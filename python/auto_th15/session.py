@@ -61,11 +61,17 @@ def status(session: _native.Session) -> Status:
     return Status(*session.status())
 
 
+class SceneChanged(RuntimeError):
+    def __init__(self, state: Status) -> None:
+        super().__init__(f"Cannot sample TH15 in this scene: {state}")
+        self.state = state
+
+
 def sample(session: _native.Session) -> Frame:
     for _ in range(4):
         before = status(session)
         if not (before.playing or before.resumable or before.failed):
-            raise RuntimeError(f"Cannot sample TH15 in this scene: {before}")
+            raise SceneChanged(before)
         raw = session.snapshot()
         if status(session) == before:
             return Frame(before, project(raw))

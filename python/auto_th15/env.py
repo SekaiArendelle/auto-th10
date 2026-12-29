@@ -8,7 +8,7 @@ from types import TracebackType
 from auto_th import Action, Transition
 
 from . import _native
-from .session import Frame, Status, sample, status
+from .session import Frame, SceneChanged, Status, sample, status
 
 
 class Th15Env:
@@ -147,27 +147,50 @@ class Th15Env:
             self._stage = None
             self._session.stop()
 
-    def _finish_stage(self, previous: Frame, action: Action, state: Status) -> Transition[Frame]:
-        # Stage number can change while the old clock is still visible. Keep
-        # input released until the next stage is loaded with its own clock.
+    @staticmethod
+    def _loading(previous: Status, state: Status) -> bool:
+        # TH15 can expose clock zero even after a positive sample with the
+        # new stage number. Never treat a pause or retry menu as loading.
+        return state.stage == previous.stage + 1 or (
+            state.stage == previous.stage and state.clock == 0 and state.menu == 0
+        )
+
+    def _after_loading(self, previous: Status, state: Status) -> Frame:
         deadline = time.monotonic() + 5.0
-        stage = previous.state.stage + 1
+        stage = state.stage
+        reset_seen = False
         while time.monotonic() < deadline:
-            if state.stage != stage or state.difficulty != 0 or state.mode != 0x100:
+            if (not stage <= state.stage <= min(previous.stage + 1, 6)
+                    or state.difficulty != previous.difficulty or state.mode != previous.mode):
                 break
-            if state.supported and 0 < state.clock < previous.state.clock:
+            # A zero from the old stage doesn't rule out seeing its clock
+            # again alongside the new stage number.
+            if state.stage != stage:
+                stage = state.stage
+                reset_seen = False
+            if state.clock == 0:
+                reset_seen = True
+            if state.loaded and state.menu != 0 and not state.failed:
+                break
+            if state.failed or (state.playing and (reset_seen or state.clock < previous.clock)):
                 self._stage = stage
-                if state.playing:
-                    self._pause(state)
-                current = sample(self._session)
-                if current.state.stage == stage and (current.state.resumable or current.state.failed):
-                    self.stop()
-                    # Stage-local clocks cannot account for time across loading.
-                    return Transition(previous, action, current, 0, terminated=True, cleared=True)
-                break
+                try:
+                    current = sample(self._session)
+                except SceneChanged as change:
+                    state = change.state
+                    continue
+                except ReferenceError:
+                    # Status needs only menu and player; the other snapshot
+                    # managers may still be loading. Recheck before retrying.
+                    pass
+                else:
+                    if (current.state.stage == stage and current.state.clock >= state.clock
+                            and (current.state.playing or current.state.failed)):
+                        return current
+                    break
             time.sleep(0.003)
             state = status(self._session)
-        raise RuntimeError(f"TH15 did not reach a stable next stage: {state}")
+        raise RuntimeError(f"TH15 did not reach stable gameplay after loading: {state}")
 
     def step(self, action: Action) -> Transition[Frame]:
         previous = self._current
@@ -188,16 +211,25 @@ class Th15Env:
                             raise TimeoutError(f"TH15 stage clock stalled: {state}")
                         time.sleep(0.001)
                         state = status(self._session)
-            if state.stage == previous.state.stage + 1:
-                return self._finish_stage(previous, applied, state)
-            current = sample(self._session)
-            state = current.state
-            if state.stage == previous.state.stage + 1:
-                return self._finish_stage(previous, applied, state)
-            if (state.stage != previous.state.stage or state.clock < previous.state.clock
-                    or not (state.playing or state.failed)):
+            if not self._loading(previous.state, state):
+                try:
+                    current = sample(self._session)
+                except (ReferenceError, SceneChanged) as change:
+                    state = change.state if isinstance(change, SceneChanged) else status(self._session)
+                    if not self._loading(previous.state, state):
+                        raise
+                else:
+                    state = current.state
+            if self._loading(previous.state, state):
+                current = self._after_loading(previous.state, state)
+                state = current.state
+                # Only the new stage's clock is measurable across loading.
+                elapsed = state.clock
+            elif (state.stage == previous.state.stage and state.clock >= previous.state.clock
+                  and (state.playing or state.failed)):
+                elapsed = state.clock - previous.state.clock
+            else:
                 raise RuntimeError(f"Unexpected TH15 scene during evaluation: {state}")
-            elapsed = state.clock - previous.state.clock
             self.frames += elapsed
             self._current = current
             if state.failed:

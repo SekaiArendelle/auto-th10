@@ -152,20 +152,131 @@ class Th15EnvTests(unittest.TestCase):
         self.assertIn("release failed", interrupted.__notes__[0])
         self.native.stop.assert_called_once_with()
 
-    def test_stage_clear_releases_input_before_loading_and_pauses_next_stage(self) -> None:
+    def test_stage_change_releases_input_and_continues_until_stopped(self) -> None:
         self.start()
         loading = replace(PLAYING, stage=2)
         next_stage = replace(loading, clock=5)
-        paused = replace(next_stage, menu=1, page=6)
-        self.status.side_effect = [PLAYING, loading, next_stage, next_stage, paused, paused]
-        self.sample.return_value = session.Frame(paused, self.view)
+        self.status.side_effect = [PLAYING, loading, replace(loading, loaded=False), next_stage]
+        self.sample.return_value = session.Frame(next_stage, self.view)
         result = self.game.step(Action.SHOOT)
-        self.assertTrue(result.terminated and result.cleared)
-        self.assertEqual(result.next_observation.state, paused)
-        self.assertEqual(self.native.set_input.call_args_list, [
-            mock.call(Action.SHOOT), mock.call(Action.NONE), mock.call(Action.ESCAPE),
-            mock.call(Action.NONE), mock.call(Action.NONE),
+        self.assertFalse(result.terminated)
+        self.assertFalse(result.cleared)
+        self.assertEqual(result.next_observation.state, next_stage)
+        self.assertEqual(result.frames, 5)
+        self.assertEqual(self.native.set_input.call_args_list, [mock.call(Action.SHOOT), mock.call(Action.NONE)])
+        self.native.stop.assert_not_called()
+
+        after = replace(next_stage, clock=6)
+        paused = replace(after, menu=1, page=6)
+        self.status.side_effect = [next_stage, after, after, after, paused]
+        self.sample.return_value = session.Frame(after, self.view)
+        following = self.game.step(Action.LEFT)
+        self.assertEqual(following.observation, result.next_observation)
+        self.assertEqual((following.frames, self.game.frames), (1, 6))
+        self.game.stop()
+        self.assertEqual(self.native.set_input.call_args_list[2:], [
+            mock.call(Action.LEFT), mock.call(Action.NONE), mock.call(Action.NONE),
+            mock.call(Action.ESCAPE), mock.call(Action.NONE),
         ])
+
+    def test_stage_changes_during_snapshot(self) -> None:
+        self.start()
+        loading = replace(PLAYING, stage=2, loaded=False, clock=0)
+        ready = replace(loading, loaded=True, clock=2)
+        self.status.side_effect = [PLAYING, replace(PLAYING, clock=102), ready]
+        self.sample.side_effect = [session.SceneChanged(loading), session.Frame(ready, self.view)]
+        result = self.game.step(Action.RIGHT)
+        self.assertFalse(result.terminated)
+        self.assertEqual(result.next_observation.state, ready)
+        self.status.side_effect = None
+        self.status.return_value = replace(ready, menu=1, page=6)
+
+    def test_clock_zero_during_snapshot_after_stage_number_already_changed(self) -> None:
+        self.start()
+        second = replace(PLAYING, stage=2, clock=50)
+        early = replace(PLAYING, stage=3, chapter=81, clock=1)
+        zero = replace(early, clock=0)
+        ready = replace(early, chapter=0, clock=3)
+        self.status.side_effect = [second, early, early, replace(early, clock=2), zero, ready]
+        self.sample.side_effect = [
+            session.Frame(second, self.view), session.Frame(early, self.view),
+            session.SceneChanged(zero), session.Frame(ready, self.view),
+        ]
+        self.game.step(Action.LEFT)
+        self.game.step(Action.LEFT)
+        result = self.game.step(Action.RIGHT)
+        self.assertFalse(result.terminated)
+        self.assertEqual(result.next_observation.state, ready)
+        self.assertEqual(result.frames, 3)
+        self.assertEqual(self.native.set_input.call_args_list, [mock.call(Action.RIGHT), mock.call(Action.NONE)])
+        self.status.side_effect = None
+        self.status.return_value = replace(ready, menu=1, page=6)
+
+    def test_zero_clock_before_action_waits_without_pressing_keys(self) -> None:
+        self.start()
+        zero = replace(PLAYING, clock=0)
+        ready = replace(PLAYING, clock=1)
+        self.status.side_effect = [zero, replace(zero, loaded=False), ready]
+        self.sample.return_value = session.Frame(ready, self.view)
+        result = self.game.step(Action.SHOOT)
+        self.assertEqual((result.action, result.frames), (Action.NONE, 1))
+        self.native.set_input.assert_not_called()
+        self.status.side_effect = None
+        self.status.return_value = PAUSED
+
+    def test_old_stage_zero_does_not_validate_stale_clock_in_new_stage(self) -> None:
+        self.start()
+        zero = replace(PLAYING, clock=0)
+        stale = replace(PLAYING, stage=2)
+        ready = replace(stale, clock=1)
+        self.status.side_effect = [zero, stale, ready]
+        self.sample.return_value = session.Frame(ready, self.view)
+        result = self.game.step(Action.RIGHT)
+        self.assertEqual(result.next_observation.state, ready)
+        self.assertEqual(result.frames, 1)
+        self.native.set_input.assert_not_called()
+        self.status.side_effect = None
+        self.status.return_value = replace(ready, menu=1, page=6)
+
+    def test_zero_clock_does_not_resume_a_menu(self) -> None:
+        self.start()
+        paused = replace(PAUSED, clock=0)
+        self.status.return_value = paused
+        self.sample.return_value = session.Frame(paused, self.view)
+        with self.assertRaisesRegex(RuntimeError, "Unexpected TH15 scene"):
+            self.game.step(Action.SHOOT)
+        self.native.set_input.assert_called_once_with(Action.NONE)
+
+    def test_stage_managers_can_load_after_player(self) -> None:
+        self.start()
+        early = replace(PLAYING, stage=2, clock=1)
+        ready = replace(early, clock=2)
+        self.status.side_effect = [PLAYING, replace(PLAYING, clock=102), early, ready]
+        self.sample.side_effect = [ReferenceError(), ReferenceError(), session.Frame(ready, self.view)]
+        result = self.game.step(Action.RIGHT)
+        self.assertFalse(result.terminated)
+        self.assertEqual(result.next_observation.state, ready)
+        self.assertEqual(self.native.set_input.call_args_list, [mock.call(Action.RIGHT), mock.call(Action.NONE)])
+        self.status.side_effect = None
+        self.status.return_value = replace(ready, menu=1, page=6)
+
+    def test_missing_managers_without_stage_change_propagates(self) -> None:
+        self.start()
+        after = replace(PLAYING, clock=102)
+        self.status.side_effect = [PLAYING, after, after, PAUSED]
+        self.sample.side_effect = ReferenceError("missing managers")
+        with self.assertRaisesRegex(ReferenceError, "missing managers"):
+            self.game.step(Action.RIGHT)
+
+    def test_failure_on_first_sample_of_next_stage_is_not_a_clear(self) -> None:
+        self.start()
+        failed = replace(PLAYING, stage=2, clock=3, menu=2, page=2)
+        self.status.side_effect = [failed, failed]
+        self.sample.return_value = session.Frame(failed, self.view)
+        result = self.game.step(Action.SHOOT)
+        self.assertTrue(result.terminated)
+        self.assertFalse(result.cleared)
+        self.native.set_input.assert_called_once_with(Action.NONE)
 
     def test_refuses_retry_menu(self) -> None:
         self.status.return_value = replace(PAUSED, menu=2)

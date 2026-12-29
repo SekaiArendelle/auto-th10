@@ -333,9 +333,10 @@ shared evasive policy:
 pixi run python -m training.evaluate --game th15 --policy evasive --max-steps 900 --trace runs/play15.jsonl
 ```
 
-This runs one attempt within the current stage. It does not confirm chapter
-retries. When the game naturally loads the next stage, the evaluator pauses
-there and reports `clear`; a chapter failure is reported as `game_over`. Use a
+This runs one attempt across stages. The evaluator releases keys during loading
+and continues from the next stage's observation without pausing or reporting
+`clear`. A chapter failure ends the attempt as `game_over` without confirming
+retry. Final-game clear detection is not yet supported for TH15. Use a
 step limit for bounded runs. On exit, the backend releases keys and attempts
 to pause if gameplay is still running in the expected stage. Movement constants
 are calibrated to the tested shot type, not automatically selected by character.
