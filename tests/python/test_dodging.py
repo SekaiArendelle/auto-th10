@@ -1,6 +1,10 @@
+import itertools
 import math
+import random
+import struct
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
 
 from auto_th import ContactEnemy, LaserSchedule
 from auto_th10 import Action, Point
@@ -332,6 +336,289 @@ class LaserPathTests(unittest.TestCase):
         history = pair + (make_laser(-6.0, 400.0),)
         beams = dodging.laser_paths(snapshot, history, 1, 12, 4.5)
         self.assertEqual([beam[-1] for beam in beams], [0.0, 0.0, 6.0])
+
+    def test_separated_parallel_motion_uses_indices_not_list_order(self) -> None:
+        left = replace(make_laser(-40, 390, size=40), height=10)
+        right = replace(left, x=-140)
+        for current in itertools.permutations((left, right)):
+            for previous in itertools.permutations((replace(left, x=-50), replace(right, x=-135))):
+                with self.subTest(current=current, previous=previous):
+                    expected = {i: 10 if laser.x == -40 else -5 for i, laser in enumerate(current)}
+                    self.assertEqual(dodging._laser_motion(current, previous, 1), expected)
+                    snapshot = make_snapshot(player=(-80, 390), enemy_lasers=current)
+                    beams = dodging.laser_paths(snapshot, previous, 1, 12, 0)
+                    self.assertEqual({beam[0]: beam[-1] for beam in beams}, {-40: 10, -140: -5})
+
+    def test_parallel_matching_requires_unique_edges_in_both_directions(self) -> None:
+        laser = make_laser(0, 400)
+        for current, previous in (
+            ((laser,), (replace(laser, x=-6),) * 2),
+            ((laser,) * 2, (replace(laser, x=-6),)),
+            ((laser,) * 2, (replace(laser, x=-6),) * 2),
+            ((laser,), (replace(laser, x=-1), replace(laser, x=-11))),
+            ((laser, replace(laser, x=10)), (replace(laser, x=-1),)),
+            ((laser, replace(laser, x=20)), (replace(laser, x=10), replace(laser, x=30))),
+        ):
+            with self.subTest(current=current, previous=previous):
+                # Do not choose the nearest, first, or equal-valued candidate.
+                self.assertEqual(dodging._laser_motion(current, previous, 1), {})
+                isolated = replace(laser, x=-100)
+                self.assertEqual(dodging._laser_motion(
+                    current + (isolated,), previous + (replace(isolated, x=-110),), 1,
+                ), {len(current): 10})
+
+    def test_anonymous_motion_rejects_changed_size_rotation_and_sideways_shift(self) -> None:
+        laser = make_laser(0, 400)
+        previous = replace(laser, x=-6)
+        for old in (
+            replace(previous, width=previous.width + 1), replace(previous, height=previous.height + 1),
+            replace(previous, radian=0.001), replace(previous, radian=math.pi),
+            replace(previous, y=401), replace(previous, y=400.1), replace(previous, x=-12.001),
+        ):
+            with self.subTest(old=old):
+                self.assertEqual(dodging._laser_motion((laser,), (old,), 1), {})
+        self.assertEqual(dodging._laser_motion((laser,), (replace(previous, y=400.09),), 1), {0: 6})
+        self.assertEqual(dodging._laser_motion((laser,), (replace(previous, x=-12),), 1), {0: 12})
+
+    def test_anonymous_reverse_vertical_and_float32_wrapped_angles(self) -> None:
+        laser = make_laser(0, 400)
+        self.assertEqual(dodging._laser_motion((laser,), (replace(laser, x=6),), 1), {0: -6})
+        vertical = replace(laser, radian=math.pi / 2)
+        self.assertEqual(dodging._laser_motion((vertical,), (replace(vertical, y=390),), 1), {0: 10})
+        self.assertEqual(dodging._laser_motion((vertical,), (replace(vertical, x=1, y=390),), 1), {})
+        for current_angle, old_angle, expected in ((0, math.tau, 6), (-math.pi, math.pi, -6)):
+            # Snapshot angles are float32, including the discontinuity at pi.
+            old_angle = struct.unpack("f", struct.pack("f", old_angle))[0]
+            current_angle = struct.unpack("f", struct.pack("f", current_angle))[0]
+            current = replace(laser, radian=current_angle)
+            old = replace(laser, x=-6, radian=old_angle)
+            self.assertAlmostEqual(dodging._laser_motion((current,), (old,), 1)[0], expected)
+
+    def test_anonymous_unknown_motion_is_distinct_from_measured_zero(self) -> None:
+        laser = make_laser(0, 400)
+        self.assertEqual(dodging._laser_motion((laser,), (), 1), {})
+        for elapsed in (0, -1):
+            self.assertEqual(dodging._laser_motion((laser,), (laser,), elapsed), {})
+        self.assertEqual(dodging._laser_motion((laser,), (laser,), 1), {0: 0})
+        for elapsed in (1, 2, 4, 8):
+            self.assertEqual(dodging._laser_motion((laser,), (replace(laser, x=-10 * elapsed),), elapsed), {0: 10})
+        current = (laser, replace(laser, x=-100))
+        previous = (replace(laser, x=-10), replace(laser, x=-110))
+        self.assertEqual(dodging._laser_motion(current, previous, 10), {})
+        snapshot = make_snapshot(player=(30, 400), enemy_lasers=(laser,))
+        self.assertEqual(dodging.laser_paths(snapshot, (), 0, 12, 0)[0][-1], 0)
+
+    def test_scheduled_and_inactive_lasers_do_not_compete_for_anonymous_matches(self) -> None:
+        laser = make_laser(0, 400)
+        old = replace(laser, x=-6)
+        plan = LaserSchedule(7, -1, 10, 0, 4, 0, 50)
+        current = (replace(laser, active=False), replace(laser, schedule=plan), laser)
+        previous = (replace(old, schedule=plan), old, replace(old, active=False))
+        self.assertEqual(dodging._laser_motion(current, previous, 1), {2: 6})
+        self.assertEqual(dodging._laser_motion((laser,), (replace(old, schedule=plan),), 1), {})
+
+    def test_matching_precedes_player_cull_and_retains_braking_clock(self) -> None:
+        laser = replace(make_laser(-55, 390, size=40), height=10)
+        snapshot = make_snapshot(player=(0, 390), enemy_lasers=(laser, replace(laser, x=-75)))
+        beams = dodging.laser_paths(snapshot, (replace(laser, x=-65),), 1, 12, 0)
+        self.assertEqual(len(beams), 1)
+        self.assertEqual(beams[0][-1], 0)
+        current = (replace(laser, x=0), replace(laser, x=-100))
+        previous = tuple(replace(beam, x=beam.x - 12) for beam in current)
+        snapshot = make_snapshot(player=(30, 390), enemy_lasers=current)
+        beams = dodging.laser_paths(snapshot, previous, 2, 12, 0)
+        for elapsed in (0, 2):
+            hit, _, _ = dodging.survival(
+                30, 390, 0, 0, (), horizon=8, margin=0, beams=beams, elapsed=elapsed,
+                movement=TH10_MOVEMENT,
+            )
+            self.assertEqual(hit + elapsed, 4)
+
+    def test_incompatible_records_do_not_hide_unique_motion_or_frame_three_hit(self) -> None:
+        laser = replace(make_laser(-40, 390, size=40), height=10)
+        old = replace(laser, x=-50)
+        for count, reverse in itertools.product((63, 64), (False, True)):
+            with self.subTest(count=count, reverse=reverse):
+                incompatible = (replace(old if not reverse else laser, radian=math.pi / 2),) * count
+                current = (laser,) + (incompatible if reverse else ())
+                previous = (old,) + (() if reverse else incompatible)
+                self.assertEqual(dodging._laser_motion(current, previous, 1), {0: 10})
+                snapshot = make_snapshot(player=(0, 390), enemy_lasers=current)
+                beams = dodging.laser_paths(snapshot, previous, 1, 12, 0)
+                self.assertEqual(beams[0][-1], 10)
+                self.assertTrue(dodging.beam_hit(beams, 0, 390, 3, 0))
+                static = dodging.laser_paths(snapshot, (), 0, 12, 0)
+                self.assertFalse(dodging.beam_hit(static, 0, 390, 3, 0))
+
+    def test_dense_rejected_curve_windows_do_not_hide_unique_motion(self) -> None:
+        laser = make_laser(0, 400)
+        # Distinct angles and cross-axis offsets cannot be bulk-treated as
+        # duplicates. Rejected records must not hide isolated valid matches.
+        crowded = tuple(replace(laser, radian=i * 0.001, y=400 + i * 0.01) for i in range(512))
+        isolated = replace(laser, x=-1000)
+        previous = tuple(replace(beam, x=-6, width=beam.width + 1) for beam in crowded)
+        self.assertEqual(dodging._laser_motion(
+            crowded + (isolated,), previous + (replace(isolated, x=-1010),), 1,
+        ), {512: 10})
+        # Incompatible records cannot consume a matching budget in either direction.
+        self.assertEqual(dodging._laser_motion((laser,), (laser,) + previous, 1), {0: 0})
+        self.assertEqual(dodging._laser_motion((laser,) + previous, (laser,), 1), {0: 0})
+
+    def test_mixed_size_angle_and_coordinate_windows_preserve_all_edges(self) -> None:
+        laser = replace(make_laser(-40, 390, size=40), height=10)
+        old = replace(laser, x=-50)
+        rejected = tuple(replace(
+            old, x=-50 + (i % 3) * 0.01,
+            width=41 if i % 4 == 0 else 40,
+            height=11 if i % 4 == 1 else 10,
+            radian=0.002 if i % 4 == 2 else 0,
+            y=390.101 if i % 4 == 3 else 390,
+        ) for i in range(1024))
+        for reverse, reorder in itertools.product((False, True), (False, True)):
+            clutter = tuple(reversed(rejected)) if reorder else rejected
+            current = (laser,) + (clutter if reverse else ())
+            previous = (old,) + (() if reverse else clutter)
+            self.assertEqual(dodging._laser_motion(current, previous, 1), {0: 10})
+            # A second compatible edge beyond all rejected records must still
+            # defeat uniqueness, in either direction and at another angle bin.
+            if reverse:
+                current += (replace(laser, radian=0.9e-6),)
+            else:
+                previous += (replace(old, radian=-0.9e-6),)
+            self.assertEqual(dodging._laser_motion(current, previous, 1), {})
+        self.assertEqual(dodging._laser_motion((laser,) * 1024, (old,) * 1024, 1), {})
+
+    def test_indexed_motion_matches_exact_oracle_near_angular_and_spatial_bounds(self) -> None:
+        rng = random.Random(64063)
+        base = make_laser(0, 400, size=40)
+        bin_width = math.tau / math.floor(math.tau / 1e-6)
+        angles = (0, math.tau, -math.tau, math.pi / 2, -math.pi,
+                  1234567 * bin_width, math.tau - bin_width / 2)
+        for trial in range(100):
+            current, previous = [], []
+            elapsed = rng.choice((1, 2, 4))
+            for angle in angles:
+                angle += rng.choice((-1e-12, 0, 1e-12))
+                laser = replace(base, x=rng.uniform(-100, 100), y=rng.uniform(300, 410), radian=angle)
+                current.append(laser)
+                ux, uy = math.cos(angle), math.sin(angle)
+                for _ in range(rng.randrange(1, 5)):
+                    axial = rng.choice((-12 * elapsed, -10, 0, 10, 12 * elapsed, 12 * elapsed + 1e-8))
+                    cross = rng.choice((-0.100001, -0.099999, 0, 0.099999, 0.100001))
+                    previous.append(replace(
+                        laser, x=laser.x - axial * ux + cross * uy,
+                        y=laser.y - axial * uy - cross * ux,
+                        radian=angle + rng.choice((-1.000001e-6, -0.999999e-6, 0, 0.999999e-6, 1.000001e-6)),
+                        width=rng.choice((40, 40, 41)), height=rng.choice((40, 40, 41)),
+                    ))
+            if trial % 2:
+                current, previous = previous, current
+            rng.shuffle(current)
+            rng.shuffle(previous)
+            edges = []
+            for i, laser in enumerate(current):
+                for j, old in enumerate(previous):
+                    dx, dy = laser.x - old.x, laser.y - old.y
+                    ux, uy = math.cos(laser.radian), math.sin(laser.radian)
+                    if (laser.width == old.width and laser.height == old.height
+                            and abs(math.remainder(laser.radian - old.radian, math.tau)) <= 1e-6
+                            and abs(dx * uy - dy * ux) < 0.1 and math.hypot(dx, dy) <= 12 * elapsed):
+                        edges.append((i, j, (dx * ux + dy * uy) / elapsed))
+            expected = {i: speed for i, j, speed in edges
+                        if sum(a == i for a, _, _ in edges) == 1 and sum(b == j for _, b, _ in edges) == 1}
+            self.assertEqual(dodging._laser_motion(current, previous, elapsed), expected, trial)
+            if trial == 0:
+                self.assertTrue(expected)
+
+    def test_dense_near_angle_rejections_use_complete_angular_windows(self) -> None:
+        laser = make_laser(0, 400)
+        count = 1024
+        for center in (0, math.tau - 0.4e-6):
+            current = (replace(laser, radian=center),) * count
+            previous = (replace(laser, radian=(center + 1.1e-6) % math.tau),) * count
+            with self.subTest(center=center), patch.object(
+                dodging.math, "remainder", wraps=math.remainder,
+            ) as remainder, patch.object(dodging.math, "hypot", wraps=math.hypot) as hypot:
+                self.assertEqual(dodging._laser_motion(current, previous, 1), {})
+                # Count exact-gate work, not host-dependent wall-clock time.
+                self.assertLess(remainder.call_count, 10 * count)
+                self.assertEqual(hypot.call_count, 0)
+        # Mixed candidates in the same bucket: retain the one compatible
+        # edge beyond clutter in both directions, not just all-group rejection.
+        clutter = (replace(laser, radian=1.1e-6),) * count
+        for current, previous in (((laser,), clutter + (laser,)), (clutter + (laser,), (laser,))):
+            with patch.object(dodging.math, "remainder", wraps=math.remainder) as remainder:
+                self.assertEqual(dodging._laser_motion(current, previous, 1), {len(current) - 1: 0})
+                self.assertLess(remainder.call_count, 10 * count)
+
+    def test_angular_index_preserves_exact_tolerance_and_float32_wrap_edges(self) -> None:
+        laser = make_laser(0, 400)
+        f32 = lambda value: struct.unpack("f", struct.pack("f", value))[0]
+        centers = (0, math.tau, -math.tau, math.pi, -math.pi,
+                   f32(math.tau), f32(-math.pi), 1234567 * (math.tau / math.floor(math.tau / 1e-6)))
+        for center, delta in itertools.product(centers, (
+            -1.1e-6, -1e-6, math.nextafter(-1e-6, 0), -1e-16, -1e-300, 0,
+            math.nextafter(1e-6, 0), 1e-6, 1.1e-6,
+        )):
+            for angle in (center + delta, f32(center + delta)):
+                current, old = replace(laser, radian=center), replace(laser, radian=angle)
+                expected = {0: 0} if abs(math.remainder(center - angle, math.tau)) <= 1e-6 else {}
+                with self.subTest(center=center, angle=angle):
+                    self.assertEqual(dodging._laser_motion((current,), (old,), 1), expected)
+                    self.assertEqual(dodging._laser_motion((old,), (current,), 1), expected)
+
+    def test_tiny_negative_angle_noise_does_not_hide_reverse_competitors(self) -> None:
+        laser = make_laser(0, 400)
+        for angle in (-1e-16, -1e-300, struct.unpack("f", struct.pack("f", -1e-16))[0]):
+            noisy = replace(laser, radian=angle)
+            old = replace(noisy, x=-6)
+            self.assertEqual(dodging._laser_motion((noisy,), (old,), 1), {0: 6})
+            self.assertEqual(dodging._laser_motion((laser, noisy), (replace(laser, x=-6),), 1), {})
+            self.assertEqual(dodging._laser_motion((laser,), (replace(laser, x=-6), old), 1), {})
+
+    def test_anonymous_matching_agrees_with_full_degree_oracle(self) -> None:
+        rng = random.Random(21015)
+        base = make_laser(0, 400)
+        for _ in range(200):
+            previous, current = (tuple(replace(
+                base, x=rng.randrange(-20, 21), y=400 + rng.randrange(2), width=rng.choice((40, 44)),
+            ) for _ in range(rng.randrange(7))) for _ in range(2))
+            edges = [(i, j) for i, laser in enumerate(current) for j, old in enumerate(previous)
+                     if laser.width == old.width and laser.y == old.y and abs(laser.x - old.x) <= 12]
+            expected = {i: current[i].x - previous[j].x for i, j in edges
+                        if sum(a == i for a, _ in edges) == 1 and sum(b == j for _, b in edges) == 1}
+            self.assertEqual(dodging._laser_motion(current, previous, 1), expected)
+
+    def test_parallel_lasers_closed_loop_survives_100_frames_without_bomb(self) -> None:
+        for count, reorder, margin, cap in itertools.product((1, 2), (False, True), (0, 4.5), (24, None)):
+            with self.subTest(count=count, reorder=reorder, margin=margin, cap=cap):
+                lasers = tuple(replace(make_laser(-40 - 100 * i, 390, size=40), height=10) for i in range(count))
+                view = make_snapshot(player=(0, 390), enemy_lasers=lasers).to_observation()
+                policy = EvasivePolicy(margin=margin, max_hazards=cap)
+                for frame in range(100):
+                    action = policy.decide(view)
+                    self.assertFalse(action & Action.BOMB, (frame, action))
+                    # Independent movement and all-hazard collision oracle:
+                    # no inferred motion, filtering, or policy hazard cap.
+                    dx = int(bool(action & Action.RIGHT)) - int(bool(action & Action.LEFT))
+                    dy = int(bool(action & Action.DOWN)) - int(bool(action & Action.UP))
+                    speed = view.movement.focus_speed if action & Action.FOCUS else view.movement.normal_speed
+                    if dx and dy:
+                        speed /= math.sqrt(2)
+                    player = Point(
+                        min(view.movement.x_limit, max(-view.movement.x_limit, view.player.x + speed * dx)),
+                        min(view.movement.bottom, max(view.movement.top, view.player.y + speed * dy)),
+                    )
+                    lasers = tuple(replace(beam, x=beam.x + 10) for beam in view.enemy_lasers)
+                    for beam in lasers:
+                        rx, ry = player.x - beam.x, player.y - beam.y
+                        along = rx * math.cos(beam.radian) + ry * math.sin(beam.radian)
+                        cross = -rx * math.sin(beam.radian) + ry * math.cos(beam.radian)
+                        self.assertFalse(0 <= along <= beam.height and abs(cross) <= beam.width / 4,
+                                         (frame + 1, action, player, beam))
+                    if reorder and frame % 2 == 0:
+                        lasers = lasers[::-1]
+                    view = replace(view, player=player, enemy_lasers=lasers)
 
     def test_ambiguous_or_sideways_motion_is_not_extrapolated(self) -> None:
         laser = make_laser(0.0, 400.0)
