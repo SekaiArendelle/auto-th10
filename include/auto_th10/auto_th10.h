@@ -307,7 +307,8 @@ typedef enum th10_snapshot_result_tag {
     TH10_SNAPSHOT_INVALID_ARGUMENT, /**< the session or the snapshot was NULL */
     TH10_SNAPSHOT_NOT_IN_GAME, /**< no stage is loaded, so there is nothing to read */
     TH10_SNAPSHOT_READ_FAILED, /**< a memory read failed; see value.read_failed */
-    TH10_SNAPSHOT_ALLOCATION_FAILED /**< an array could not grow; see value.allocation_failed */
+    TH10_SNAPSHOT_ALLOCATION_FAILED, /**< an array could not grow; see value.allocation_failed */
+    TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED /**< a list did not terminate; see value.list_limit_exceeded */
 } th10_snapshot_result_tag;
 
 /**
@@ -350,6 +351,12 @@ typedef struct th10_snapshot_result {
             size_t requested_capacity; /**< the capacity that was asked for */
             size_t element_size; /**< the size of one element */
         } allocation_failed;
+
+        struct {
+            th10_snapshot_array array; /**< which array was being read */
+            size_t limit; /**< maximum number of linked nodes visited, including hidden nodes */
+            uintptr_t unread_node; /**< nonzero next node left unread; may already have been visited */
+        } list_limit_exceeded;
     } value;
 } th10_snapshot_result;
 
@@ -490,6 +497,8 @@ void th10_snapshot_destroy(th10_snapshot *snapshot);
  * @param out_snapshot An initialized snapshot; its previous contents are
  *        discarded, not freed.
  * @return TH10_SNAPSHOT_SUCCESS, or the first reason the read could not finish.
+ * @note On failure, contents may be partial and must not be consumed as a snapshot.
+ *       Array storage remains owned by @p out_snapshot and may be reused or destroyed.
  */
 th10_snapshot_result th10_read_snapshot(th10_session *session, th10_snapshot *out_snapshot);
 

@@ -105,6 +105,13 @@ static th10_snapshot_result allocation_failure(th10_snapshot_array array, size_t
     };
 }
 
+static th10_snapshot_result list_limit_exceeded(th10_snapshot_array array, uint32_t node) {
+    return (th10_snapshot_result){
+        .tag = TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED,
+        .value.list_limit_exceeded = {.array = array, .limit = MAX_LINKED_NODES, .unread_node = node},
+    };
+}
+
 void th10_snapshot_init(th10_snapshot *snapshot) {
     if (snapshot != NULL) {
         memset(snapshot, 0, sizeof(*snapshot));
@@ -201,6 +208,9 @@ static th10_snapshot_result read_enemies(th10_session *session, th10_snapshot *s
         }
         node = next;
     }
+    if (node != 0) {
+        return list_limit_exceeded(TH10_SNAPSHOT_ENEMIES, node);
+    }
     return snapshot_success();
 }
 
@@ -288,6 +298,9 @@ static th10_snapshot_result read_enemy_lasers(th10_session *session, th10_snapsh
                                       sizeof(*snapshot->enemy_lasers.data));
         }
         node = next;
+    }
+    if (node != 0) {
+        return list_limit_exceeded(TH10_SNAPSHOT_ENEMY_LASERS, node);
     }
     return snapshot_success();
 }

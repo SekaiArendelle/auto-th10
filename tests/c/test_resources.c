@@ -9,20 +9,51 @@ enum {
     MANAGER_BYTES = 0x14 + 2198 * 0x3F0
 };
 
+typedef struct reader_fixture {
+    unsigned char image[MANAGER_BYTES];
+    size_t next_reads;
+    bool lasers;
+} reader_fixture;
+
+/* Synthetic addresses below are fixture coordinates, not game addresses. */
 bool th10_read_memory(th10_session *session, uintptr_t address, void *output, size_t size, th10_read_failure *failure) {
     const uint32_t base = 1;
-    const unsigned char *manager = session->process;
+    reader_fixture *fixture = session->process;
+    const unsigned char *manager = fixture->image;
     uintptr_t offset = address - base;
+    uint32_t value = 0;
 
     (void)failure;
-    if (address == TH10_RESOURCE_MANAGER_ADDRESS && size == sizeof(base)) {
-        memcpy(output, &base, size);
+    if (address == TH10_RESOURCE_MANAGER_ADDRESS || address == TH10_ENEMY_MANAGER_ADDRESS ||
+        address == TH10_LASER_MANAGER_ADDRESS || address == TH10_STAGE_BASE_ADDRESS) {
+        value = base;
+    }
+    else if (address == TH10_BULLET_MANAGER_ADDRESS) {
+        value = 0x10000000;
+    }
+    else if (address == TH10_SCORE_ADDRESS || address == TH10_POWER_ADDRESS || address == TH10_LIVES_ADDRESS ||
+             address == TH10_DIALOGUE_MANAGER_ADDRESS) {
+        value = 0;
+    }
+    else if (address >= 0x10000000 && address < 0x11000000) {
+        memset(output, 0, size);
         return true;
     }
-    if (offset >= MANAGER_BYTES || size > MANAGER_BYTES - offset) {
+    else {
+        if (address >= 0x10001 && address < 0x10001 + 4097 * 0x50 &&
+            (address - 0x10001) % 0x50 == (fixture->lasers ? 8u : 4u)) {
+            ++fixture->next_reads;
+        }
+        if (offset >= MANAGER_BYTES || size > MANAGER_BYTES - offset) {
+            return false;
+        }
+        memcpy(output, manager + offset, size);
+        return true;
+    }
+    if (size > sizeof(value)) {
         return false;
     }
-    memcpy(output, manager + offset, size);
+    memcpy(output, &value, size);
     return true;
 }
 
@@ -47,9 +78,107 @@ static bool check_array_growth(void) {
            snapshot_grow_array(NULL, 16, SIZE_MAX, &capacity) == NULL && capacity == 42;
 }
 
+static void put_word(reader_fixture *fixture, size_t offset, uint32_t value) {
+    memcpy(fixture->image + offset, &value, sizeof(value));
+}
+
+static void make_list(reader_fixture *fixture, bool lasers, bool hidden, size_t count, bool cycle) {
+    memset(fixture, 0, sizeof(*fixture));
+    fixture->lasers = lasers;
+    put_word(fixture, lasers ? 0x18 : 0x58, count ? 0x10001 : 0);
+    put_word(fixture, 0x90000 + 0x103C + 0x1444, hidden ? 0x52 : 0);
+    for (size_t i = 0; i < count; ++i) {
+        size_t offset = 0x10000 + i * 0x50;
+        uint32_t next = i + 1 < count ? (uint32_t)(offset + 0x51) : cycle ? 0x10001 : 0;
+        const float rectangle[] = {12.0f, 24.0f};
+
+        put_word(fixture, offset, 0x90001);
+        put_word(fixture, offset + (lasers ? 8 : 4), next);
+        if (lasers) {
+            memcpy(fixture->image + offset + 0x24, rectangle, sizeof(rectangle));
+        }
+    }
+}
+
+static bool check_linked_lists(reader_fixture *fixture) {
+    const struct {
+        size_t count;
+        bool cycle;
+    } cases[] = {{0, false}, {3, false}, {1, true}, {3, true}, {4096, false}, {4097, false}};
+
+    th10_session session = {.process = fixture};
+    th10_snapshot snapshot;
+    bool ok = true;
+
+    /* These values are an append-only ABI contract. */
+    if (TH10_SNAPSHOT_SUCCESS != 0 || TH10_SNAPSHOT_INVALID_ARGUMENT != 1 || TH10_SNAPSHOT_NOT_IN_GAME != 2 ||
+        TH10_SNAPSHOT_READ_FAILED != 3 || TH10_SNAPSHOT_ALLOCATION_FAILED != 4 ||
+        TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED != 5) {
+        return false;
+    }
+    th10_snapshot_init(&snapshot);
+    for (size_t kind = 0; kind < 3; ++kind) {
+        bool lasers = kind == 0;
+        bool hidden = kind == 2;
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+            size_t count = cases[c].count;
+            bool failed = cases[c].cycle || count > 4096;
+            size_t visited = failed ? 4096 : count;
+            size_t expected_size = hidden ? 0 : visited;
+            th10_snapshot_result result;
+            void *storage;
+            size_t capacity;
+
+            make_list(fixture, lasers, hidden, count, cases[c].cycle);
+            result = th10_read_snapshot(&session, &snapshot);
+            ok = ok && fixture->next_reads == visited &&
+                 (lasers ? snapshot.enemy_lasers.size : snapshot.enemies.size) == expected_size;
+            if (failed) {
+                uintptr_t unread = cases[c].cycle ? 0x10001 + (4096 % count) * 0x50 : 0x10001 + 4096 * 0x50;
+                ok = ok && result.tag == TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED &&
+                     result.value.list_limit_exceeded.array ==
+                         (lasers ? TH10_SNAPSHOT_ENEMY_LASERS : TH10_SNAPSHOT_ENEMIES) &&
+                     result.value.list_limit_exceeded.limit == 4096 &&
+                     result.value.list_limit_exceeded.unread_node == unread;
+            }
+            else {
+                ok = ok && result.tag == TH10_SNAPSHOT_SUCCESS;
+                if (lasers && count != 0) {
+                    ok = ok && snapshot.enemy_lasers.data[count - 1].x == 12.0f &&
+                         snapshot.enemy_lasers.data[count - 1].y == 24.0f;
+                }
+            }
+            storage = lasers ? (void *)snapshot.enemy_lasers.data : (void *)snapshot.enemies.data;
+            capacity = lasers ? snapshot.enemy_lasers.capacity : snapshot.enemies.capacity;
+            th10_snapshot_clear(&snapshot);
+            ok = ok && snapshot.enemies.size == 0 && snapshot.enemy_lasers.size == 0 &&
+                 (lasers ? (void *)snapshot.enemy_lasers.data : (void *)snapshot.enemies.data) == storage &&
+                 (lasers ? snapshot.enemy_lasers.capacity : snapshot.enemies.capacity) == capacity;
+            /* Repair the list and reuse retained storage after every failure. */
+            make_list(fixture, lasers, false, 2, false);
+            result = th10_read_snapshot(&session, &snapshot);
+            ok = ok && result.tag == TH10_SNAPSHOT_SUCCESS && fixture->next_reads == 2 &&
+                 (lasers ? snapshot.enemy_lasers.size : snapshot.enemies.size) == 2;
+            if (!ok) {
+                fprintf(stderr, "Linked list fixture failed: kind=%zu case=%zu tag=%u\n", kind, c,
+                        (unsigned int)result.tag);
+                goto done;
+            }
+        }
+    }
+done:
+    th10_snapshot_destroy(&snapshot);
+    th10_snapshot_destroy(&snapshot);
+    ok = ok && snapshot.enemies.data == NULL && snapshot.enemies.capacity == 0 && snapshot.enemy_lasers.data == NULL &&
+         snapshot.enemy_lasers.capacity == 0;
+    memset(fixture, 0, sizeof(*fixture));
+    return ok;
+}
+
 int main(void) {
-    unsigned char *manager = calloc(1, MANAGER_BYTES);
-    th10_session session = {.process = manager};
+    reader_fixture *fixture = calloc(1, sizeof(*fixture));
+    unsigned char *manager = fixture == NULL ? NULL : fixture->image;
+    th10_session session = {.process = fixture};
     th10_snapshot snapshot;
     th10_snapshot_result result;
     const uint32_t inactive[] = {0, 4, 4};
@@ -61,9 +190,9 @@ int main(void) {
     if (manager == NULL) {
         return 1;
     }
-    if (!check_array_growth()) {
-        fputs("Snapshot array growth or overflow handling failed\n", stderr);
-        free(manager);
+    if (!check_array_growth() || !check_linked_lists(fixture)) {
+        fputs("Snapshot array growth or linked list integrity failed\n", stderr);
+        free(fixture);
         return 1;
     }
     memcpy(manager + 0x3F0, inactive, sizeof(inactive));
@@ -78,7 +207,7 @@ int main(void) {
          snapshot.resources.data[0].kind == TH10_RESOURCE_SMALL_POWER_ALT &&
          snapshot.resources.data[1].kind == TH10_RESOURCE_CANCEL;
     th10_snapshot_destroy(&snapshot);
-    free(manager);
+    free(fixture);
     if (!ok) {
         fputs("Expected alternate power in slot 1 and cancel in slot 2197\n", stderr);
     }

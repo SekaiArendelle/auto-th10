@@ -18,11 +18,28 @@ from typing import Protocol
 
 from auto_th import Action, EnemyLaser, Movement, Observation, Point, Rect
 
-from . import dodging
+from . import dodging, enclosure
 from .bombing import BombStatus, PowerBombDelivery
 from .motion import STILL, MotionObserver
 from .shooting import shoot_action
 from .turns import edge_choice, turn_survivors
+
+
+def _endpoint_boxes(boxes: Sequence[dodging.Box], elapsed: int) -> Sequence[dodging.Box]:
+    """Advance walk-origin boxes for scoring only, never for collision walks.
+
+    Keep velocity for incoming-course scoring; consume growth here so this
+    projected geometry cannot accidentally grow a second time.
+    """
+    if not elapsed:
+        return boxes
+    growth_frames = min(elapsed, dodging.GROWTH_FRAMES)
+    return tuple(
+        (hx + dx * elapsed, hy + dy * elapsed,
+         w + growth * growth_frames, (w if growth else h) + growth * growth_frames,
+         dx, dy, circular, 0.0)
+        for hx, hy, w, h, dx, dy, circular, growth in boxes
+    )
 
 
 class Policy(Protocol):
@@ -339,11 +356,18 @@ class EvasivePolicy:
 
         lanes = dodging.aim_lanes(snapshot, self.horizon) if target is None else ()
 
-        def score(end_x: float, end_y: float) -> float:
+        # survival returns the hit-frame position on failure, or the horizon
+        # position on success (whose frame sentinel is horizon + 1). Reuse each
+        # scoring-only projection across candidates ending at the same time.
+        endpoints: dict[int, Sequence[dodging.Box]] = {}
+
+        def score(end_x: float, end_y: float, elapsed: int) -> float:
             if target is not None:
                 distance = math.hypot(target.x - end_x, target.y - end_y)
                 return dodging.ring_clearance(end_x, end_y, forecast) - distance
-            value = self._value(end_x, end_y, snapshot, boxes, lanes)
+            if elapsed not in endpoints:
+                endpoints[elapsed] = _endpoint_boxes(boxes, elapsed)
+            value = self._value(end_x, end_y, snapshot, endpoints[elapsed], lanes)
             if boxes or beams:
                 value -= self.position_weight * dodging.wall_cost(end_x, end_y, snapshot.movement)
             return value
@@ -352,6 +376,44 @@ class EvasivePolicy:
         drift = self._drift
         if drift != STILL:
             moves = tuple((key, vx + drift.x, vy + drift.y) for key, vx, vy in moves)
+        shells = ()
+        full_boxes = ()
+        if (target is None and self.bullet_lead == dodging.BULLET_LEAD
+                and self.horizon <= 24
+                and len(snapshot.enemy_bullets) + len(snapshot.enemies) + len(snapshot.enemy_lasers) <= 64):
+            shells = enclosure.detect_shells(
+                snapshot.enemy_bullets, snapshot.player, horizon=self.horizon, margin=margin,
+            )
+            if shells:
+                full_bodies = dodging.body_boxes(
+                    snapshot, self._bodies, self._elapsed, radius=math.inf,
+                    horizon=self.horizon, drift=drift,
+                )
+                full_boxes = dodging.boxes_from(
+                    snapshot, radius=math.inf, limit=None, include_lasers=False,
+                    lead=self.bullet_lead, horizon=self.horizon, bodies=full_bodies, drift=drift,
+                )
+        if shells:
+            certificates = enclosure.certified_routes(
+                snapshot.player, snapshot.movement, moves, full_boxes, beams, shells,
+                horizon=self.horizon, margin=margin,
+            )
+            if certificates:
+                if certificates[0].turn_after is not None:
+                    key = certificates[0].action
+                    return self.horizon + 1, key, (key,), None, True
+                witnesses = [
+                    (self.horizon + 1, score(c.x, c.y, self.horizon),
+                     bool(c.action & Action.FOCUS), c.action)
+                    for c in certificates
+                ]
+                keys = {c.action for c in certificates}
+                witness_moves = tuple(move for move in moves if move[0] in keys)
+                key = edge_choice(
+                    snapshot, witnesses, witness_moves, boxes, self._previous, self._elapsed,
+                    self.horizon, margin, drift,
+                )
+                return self.horizon + 1, key, tuple(c.action for c in certificates), None, False
         ranked = []
         for action, step_x, step_y in moves:
             frames, end_x, end_y = dodging.survival(
@@ -370,7 +432,7 @@ class EvasivePolicy:
             if frames <= self.horizon and target is not None:
                 value = -math.hypot(target.x - end_x, target.y - end_y)
             else:
-                value = score(end_x, end_y)
+                value = score(end_x, end_y, min(frames, self.horizon))
             ranked.append((frames, value, bool(action & Action.FOCUS), action))
 
         # While any move survives the whole walk, the surviving ones are the
@@ -404,7 +466,7 @@ class EvasivePolicy:
                     movement=snapshot.movement,
                 )
                 if hit > remaining:
-                    value = score(end_x, end_y)
+                    value = score(end_x, end_y, self.horizon)
                     brake_after = brake
                     survivors.append((self.horizon + 1, value, focused, key))
         if survivors:
@@ -488,13 +550,17 @@ class EvasivePolicy:
 
     def _value(
         self, x: float, y: float, snapshot: Observation, boxes: Sequence[dodging.Box],
-        lanes: Sequence[dodging.AimLane],
+        lanes: Sequence[dodging.AimLane], *, elapsed: int = 0,
     ) -> float:
-        """How good the spot a move ends on is, over everything on the field.
+        """Score a position and hazards at the same elapsed frame.
 
-        `boxes` is the hazard set the walk used, so a move is never ranked by a
-        bullet it was not asked to survive.
+        By default `boxes` already describes the position's time (including
+        direct current-position calls). With `elapsed`, boxes must instead be
+        at the walk origin; advance them exactly once. Search callers cache
+        these projections, including hit-frame endpoints of failed walks.
+        The hazard set is unchanged: no bullet is scored that was not walked.
         """
+        boxes = _endpoint_boxes(boxes, elapsed)
         # Below two bombs, recovering a nearby drop can matter more than aim.
         reserves = snapshot.inventory.bomb_reserves
         urgency = max(0, 2 - reserves) / 2

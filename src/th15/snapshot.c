@@ -101,6 +101,19 @@ enum {
     LASER_TARGET = 0x5e4,
     GAME_SPEED = 0x4e73e8,
     LASER_LINE_FLAGS = 0x608,
+    /* Static binary verification, TH15 1.00b SHA256 67a64235...910364:
+     * 0x4459d6..0x445a92 compares +1c with +604/+608/+60c/+610,
+     * resets the timer at each transition, and widens from +5fc using
+     * float timer +20. Manager 0x441873..0x4418ca advances both clocks
+     * AFTER collision. Evidence: audit-th15/{targeted,followup}.txt and
+     * impl-th15-infinite/clocks.txt (0x409040 reset); NOT live verified. */
+    LASER_PHASE_TIMER = 0x1c,
+    LASER_PHASE_TIME = 0x20,
+    LASER_FULL_WIDTH = 0x5fc,
+    LASER_WARNING = 0x604,
+    LASER_RAMP = 0x608,
+    LASER_ACTIVE = 0x60c,
+    LASER_FADE = 0x610,
     LASER_CURVE_COUNT = 0x5f4,
     LASER_CURVE_POINTS = 0x153c,
     /* 0x421230 initializes 600 ordinary + 4096 special slots. 0x43f830
@@ -369,7 +382,7 @@ static th15_result lasers(const th15_session *session, uint32_t manager, th15_la
             return invalid("Unknown laser type");
         if (!isfinite(laser.length) || !isfinite(laser.x) || !isfinite(laser.y) || !isfinite(laser.angle))
             return invalid("Invalid laser geometry");
-        if (laser.length <= 16 || laser.width <= 0)
+        if (laser.length <= 16)
             continue;
         if (header[0] == LASER_LINE_VTABLE) {
             uint32_t flags;
@@ -407,10 +420,29 @@ static th15_result lasers(const th15_session *session, uint32_t manager, th15_la
             laser.width = laser.width <= 32 ? laser.width * 0.5f : laser.width - (laser.width + 16) * 0.5f;
         }
         else {
+            int32_t timing[4];
             laser.kind = TH15_LASER_INFINITE;
-            if (header[4] != 2 && header[4] != 4)
+            laser.phase = (int)header[4];
+            if (laser.phase != 2 && laser.phase != 3 && laser.phase != 4 && laser.phase != 5)
                 continue;
-            /* 0x445b50 keeps the origin but shortens the far end. */
+            if (!READ(object + LASER_FULL_WIDTH, laser.full_width) || !READ(object + LASER_WARNING, timing) ||
+                (!have_speed && !READ(GAME_SPEED, speed)))
+                return failure;
+            have_speed = true;
+            laser.track = object;
+            memcpy(&laser.timer, header + LASER_PHASE_TIMER / 4, sizeof(laser.timer));
+            memcpy(&laser.phase_time, header + LASER_PHASE_TIME / 4, sizeof(laser.phase_time));
+            laser.warning = timing[0];
+            laser.widening = timing[1];
+            laser.active = timing[2];
+            laser.fade = timing[3];
+            laser.raw_width = laser.width;
+            laser.clock_rate = speed;
+            if (!isfinite(laser.full_width) || laser.full_width < 0 || laser.raw_width < 0 ||
+                !isfinite(laser.phase_time) || laser.phase_time < 0 || laser.timer < 0 || !isfinite(speed) || speed < 0)
+                return invalid("Invalid infinite laser timing");
+            /* Keep warnings even with zero current width. Collision eligibility
+             * is phase 2/4, independently of visual width (0x445b63). */
             laser.length *= 0.9f;
             laser.width = laser.width <= 32 ? laser.width * 0.5f : laser.width - (laser.width + 16) / 3;
         }

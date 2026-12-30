@@ -70,13 +70,16 @@ class Beam:
     angle: float
     phase: int | None  # Moving beams have no timed phase.
     track: int | None = None
-    timer: int = 0
+    timer: int = 0  # Timed phase age or moving lifetime, in native speed-scaled ticks.
     warning: int = 0
     widening: int = 0
     active_frames: int = 0
     growth: float = 0.0
     max_length: float = 0.0
     target_width: float = 0.0
+    # Moving growth and velocity are game-speed-scaled displacement per tick.
+    dx: float = 0.0
+    dy: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

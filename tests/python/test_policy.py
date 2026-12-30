@@ -2,10 +2,12 @@ import math
 import unittest
 from dataclasses import replace
 
-from auto_th import Observation
+from unittest.mock import patch
+
+from auto_th import ContactEnemy, EnemyBullet, EnemyLaser, Inventory, Movement, Observation
 from auto_th10 import Action, Point, Resource, ResourceKind, Snapshot
 from fakes import make_bullet, make_enemy, make_laser, make_snapshot
-from training import dodging
+from training import dodging, enclosure
 from training.bombing import PowerBombDelivery
 from training.policy import POLICIES, EvasivePolicy, FixedPolicy, RandomPolicy
 
@@ -43,6 +45,223 @@ PLAYER = (0.0, 400.0)
 
 Position matters because the policy scores the spot each move reaches.
 """
+
+
+class EndpointTimeTests(unittest.TestCase):
+    def test_inward_cage_survives_100_steps_without_bombs(self) -> None:
+        # Keep the original stale-endpoint counterexample alongside the
+        # translated and denser enclosure integration regressions below.
+        movement = Movement(4.5, 2, 184, 32, 432)
+        bullets = tuple(
+            EnemyBullet(60 * math.cos(a), 350 + 60 * math.sin(a), 8, 8,
+                        -math.cos(a), -math.sin(a))
+            for a in (i * math.tau / 12 for i in range(12))
+        )
+        steps = {key: (dx, dy) for key, dx, dy in dodging.moves(movement=movement)}
+        for cap in (dodging.MAX_HAZARDS, None):
+            for oracle_margin in (0.0, 4.5):
+                with self.subTest(cap=cap, oracle_margin=oracle_margin):
+                    policy = EvasivePolicy(max_hazards=cap)
+                    view = Observation(Point(40, 350), Inventory(2, 0, 4, 0), 0,
+                                       (), bullets, (), (), movement)
+                    for frame in range(1, 101):
+                        self.assertEqual(view.inventory.deathbomb_frames, 0)
+                        action = policy.decide(view)
+                        self.assertFalse(action & Action.BOMB, frame)
+                        dx, dy = steps[action & ~Action.SHOOT]
+                        x = max(-movement.x_limit, min(movement.x_limit, view.player.x + dx))
+                        y = max(movement.top, min(movement.bottom, view.player.y + dy))
+                        # Independent all-true-hazard discrete oracle: no scan,
+                        # cap, lead, policy margin relaxation or survival helper.
+                        advanced = tuple(replace(b, x=b.x + b.dx, y=b.y + b.dy)
+                                         for b in view.enemy_bullets)
+                        self.assertFalse(any(
+                            abs(x - b.x) <= b.width / 2 + oracle_margin
+                            and abs(y - b.y) <= b.height / 2 + oracle_margin
+                            for b in advanced
+                        ), frame)
+                        view = replace(view, player=Point(x, y), enemy_bullets=advanced)
+
+    def test_enclosure_routes_preserve_translated_and_larger_bullet_survival(self) -> None:
+        movement = Movement(4.5, 2, 184, 32, 432)
+        steps = {key: (dx, dy) for key, dx, dy in dodging.moves(movement=movement)}
+        cases = (
+            (12, 8, 8, 1, 0.0, 40),
+            (12, 12, 12, 0, 0.0, 40),
+            (12, 16, 8, 0, 0.0, 40),
+            (12, 8, 16, 0, 0.0, 40),
+            (16, 8, 8, 0, 0.0, 40),
+            (12, 8, 8, -1, math.pi / 12, -40),
+        )
+        for count, width, height, translation, phase, player_x in cases:
+            for cap in (dodging.MAX_HAZARDS, None):
+                with self.subTest(count=count, size=(width, height), translation=translation,
+                                  phase=phase, cap=cap):
+                    bullets = tuple(
+                        EnemyBullet(60 * math.cos(a), 350 + 60 * math.sin(a), width, height,
+                                    translation - math.cos(a), -math.sin(a))
+                        for a in (phase + i * math.tau / count for i in range(count))
+                    )
+                    policy = EvasivePolicy(max_hazards=cap)
+                    view = Observation(Point(player_x, 350), Inventory(2, 0, 4, 0), 0,
+                                       (), bullets, (), (), movement)
+                    for frame in range(1, 101):
+                        action = policy.decide(view)
+                        self.assertFalse(action & Action.BOMB, frame)
+                        self.assertEqual(view.inventory.deathbomb_frames, 0)
+                        dx, dy = steps[action & ~Action.SHOOT]
+                        x = max(-movement.x_limit, min(movement.x_limit, view.player.x + dx))
+                        y = max(movement.top, min(movement.bottom, view.player.y + dy))
+                        advanced = tuple(replace(b, x=b.x + b.dx, y=b.y + b.dy)
+                                         for b in view.enemy_bullets)
+                        self.assertFalse(any(
+                            abs(x - b.x) <= b.width / 2 + 4.5
+                            and abs(y - b.y) <= b.height / 2 + 4.5
+                            for b in advanced
+                        ), frame)
+                        view = replace(view, player=Point(x, y), enemy_bullets=advanced)
+
+    def test_enclosure_certificate_keeps_full_body_history(self) -> None:
+        bullets = tuple(
+            EnemyBullet(60 * math.cos(a), 350 + 60 * math.sin(a), 8, 8,
+                        -math.cos(a), -math.sin(a))
+            for a in (i * math.tau / 12 for i in range(12))
+        )
+        policy = EvasivePolicy()
+        policy._bodies = (ContactEnemy(996, 300, 8, 8, 8),)
+        policy._elapsed = 1
+        view = Observation(Point(40, 350), Inventory(2, 0, 4, 0), 0,
+                           (ContactEnemy(1000, 300, 8, 8, 10),), bullets, (), (),
+                           Movement(4.5, 2, 184, 32, 432))
+        policy._moves = dodging.moves(movement=view.movement)
+        with patch('training.policy.enclosure.certified_routes', return_value=()) as certify:
+            policy._escape(view, (), 4.5, None, ())
+        self.assertEqual(certify.call_count, 1)
+        full_boxes = certify.call_args.args[3]
+        self.assertEqual(len(full_boxes), 13)
+        body = next(box for box in full_boxes if box[0] == 1000)
+        self.assertEqual(body[4:], (4.0, 0.0, True, 2.0))
+
+    def test_enclosure_priority_preserves_caller_beams_and_full_hazards(self) -> None:
+        bullets = tuple(
+            EnemyBullet(60 * math.cos(a), 350 + 60 * math.sin(a), 8, 8,
+                        -math.cos(a), -math.sin(a))
+            for a in (i * math.tau / 12 for i in range(12))
+        ) + tuple(EnemyBullet(-140 + i * 10, 150, 8, 8, 0, 0.2) for i in range(30))
+        view = Observation(Point(40, 350), Inventory(2, 0, 4, 0), 0, (), bullets,
+                           (EnemyLaser(-150, 60, 5, 5, 0),), (),
+                           Movement(4.5, 2, 184, 32, 432))
+        policy = EvasivePolicy()
+        policy._moves = dodging.moves(movement=view.movement)
+        original_moves = policy._moves
+        policy._elapsed = 3
+        policy._previous = (EnemyLaser(-150, 60, 5, 5, 0),)
+        beams = (dodging.ScheduledBeam(5, ((-150, 60, 1, 0, 5, 2, 0),) * 12),)
+        local = dodging.boxes_from(view, include_lasers=False, limit=24)
+        with (
+            patch('training.policy.dodging.laser_paths', return_value=beams) as laser_paths,
+            patch('training.policy.enclosure.certified_routes',
+                  wraps=enclosure.certified_routes) as search,
+            patch('training.policy.dodging.survival',
+                  side_effect=AssertionError('ordinary search ran')),
+            patch('training.policy.edge_choice', return_value=Action.RIGHT | Action.UP),
+        ):
+            result = policy._escape(view, local, 4.5, None, ())
+        self.assertEqual(result[0], policy.horizon + 1)
+        self.assertIs(search.call_args.args[4], beams)
+        self.assertEqual(len(search.call_args.args[3]), len(bullets))
+        self.assertEqual(laser_paths.call_args.args[1:4], (policy._previous, 3, 12))
+        self.assertIs(policy._moves, original_moves)
+        for kwargs in ({'horizon': 25}, {'bullet_lead': 0.9}):
+            with patch('training.policy.enclosure.detect_shells') as detect:
+                EvasivePolicy(**kwargs).decide(view)
+            detect.assert_not_called()
+        for target, observation in ((Point(0, 350), view),
+                                    (None, replace(view, enemy_bullets=bullets * 2))):
+            with (
+                patch('training.policy.dodging.ring_target', return_value=target),
+                patch('training.policy.enclosure.detect_shells') as detect,
+            ):
+                EvasivePolicy().decide(observation)
+            detect.assert_not_called()
+
+    def test_failed_and_full_walks_score_their_actual_endpoint_times(self) -> None:
+        policy = EvasivePolicy(horizon=6)
+        policy._moves = ((Action.LEFT, -1, 0), (Action.RIGHT, 1, 0), (Action.NONE, 0, 0))
+        view = observe(make_snapshot(player=PLAYER))
+        boxes = ((10, 20, 3, 4, 2, -1, False, 0),)
+        with (
+            patch('training.policy.dodging.survival', side_effect=[
+                (2, -2, 400), (3, 3, 400), (7, 0, 400),
+            ]) as walk,
+            patch.object(policy, '_value', return_value=0) as value,
+            patch('training.policy.edge_choice', return_value=Action.NONE),
+        ):
+            policy._escape(view, boxes, 0, None, ())
+        self.assertEqual([call.args[3][0][:2] for call in value.call_args_list],
+                         [(14, 18), (16, 17), (22, 14)])
+        self.assertTrue(all(call.args[4] is boxes for call in walk.call_args_list))
+
+    def test_brake_scores_full_time_once_not_translated_brake_origin(self) -> None:
+        policy = EvasivePolicy(horizon=6)
+        policy._moves = ((Action.RIGHT, 1, 0),)
+        view = observe(make_snapshot(player=PLAYER))
+        boxes = ((10, 20, 3, 4, 2, -1, False, 0),)
+        with (
+            patch('training.policy.dodging.survival', side_effect=[
+                (5, 5, 400), (5, 4, 400), (3, 4, 400),
+            ]) as walk,
+            patch.object(policy, '_value', return_value=0) as value,
+        ):
+            result = policy._escape(view, boxes, 0, None, ())
+        self.assertEqual(result[3], 4)
+        self.assertEqual([call.args[3][0][:2] for call in value.call_args_list],
+                         [(20, 15), (22, 14)])
+        self.assertEqual(walk.call_args_list[2].kwargs['elapsed'], 4)
+        self.assertEqual(walk.call_args_list[2].args[4][0][:2], (18, 16))
+
+    def test_turn_selection_keeps_failed_endpoint_score_time(self) -> None:
+        policy = EvasivePolicy(horizon=3)
+        policy._moves = ((Action.RIGHT, 1, 0),)
+        view = observe(make_snapshot(player=PLAYER))
+        boxes = ((10, 20, 3, 4, 2, -1, False, 0),)
+        with (
+            patch('training.policy.dodging.survival', return_value=(2, 2, 400)),
+            patch.object(policy, '_value', return_value=0) as value,
+            patch('training.policy.turn_survivors', return_value=(Action.RIGHT,)),
+        ):
+            result = policy._escape(view, boxes, 0, None, ())
+        self.assertTrue(result[4])
+        self.assertEqual(result[0], 4)
+        # A witnessed turn uses the first walk's rank; its failed endpoint is
+        # still at frame 2, not the full-horizon sentinel returned to callers.
+        value.assert_called_once()
+        self.assertEqual(value.call_args.args[3][0][:2], (14, 18))
+
+    def test_scoring_projections_are_shared_and_grow_without_double_advance(self) -> None:
+        policy = EvasivePolicy(horizon=12)
+        policy._moves = ((Action.LEFT, -1, 0), (Action.RIGHT, 1, 0))
+        view = observe(make_snapshot(player=PLAYER))
+        boxes = ((10, 20, 3, 3, 2, -1, True, 0.5),)
+        with (
+            patch('training.policy.dodging.survival', return_value=(13, 0, 400)),
+            patch.object(policy, '_value', return_value=0) as value,
+            patch('training.policy.edge_choice', return_value=Action.LEFT),
+        ):
+            policy._escape(view, boxes, 0, None, ())
+        future = value.call_args_list[0].args[3]
+        self.assertIs(future, value.call_args_list[1].args[3])
+        self.assertEqual(future, ((34, 8, 7, 7, 2, -1, True, 0),))
+        with patch('training.policy.dodging.attack_value', return_value=0) as attack:
+            policy._value(0, 400, view, boxes, (), elapsed=12)
+            self.assertEqual(attack.call_args.args[2], future)
+            policy._value(0, 400, view, future, ())
+            self.assertIs(attack.call_args.args[2], future)
+            policy._value(0, 400, view, boxes, (), elapsed=3)
+            self.assertEqual(attack.call_args.args[2], ((16, 17, 4.5, 4.5, 2, -1, True, 0),))
+            policy._value(0, 400, view, boxes, ())
+            self.assertIs(attack.call_args.args[2], boxes)
+        self.assertEqual(boxes[0], (10, 20, 3, 3, 2, -1, True, 0.5))
 
 
 class EvasivePolicyTests(unittest.TestCase):
@@ -186,8 +405,10 @@ class EvasivePolicyTests(unittest.TestCase):
         self.assertNotIn(Action.BOMB, action)
 
     def test_steps_out_of_the_way_of_a_bullet_that_is_closing_in(self) -> None:
-        # Closing in from the right, with a still bullet 20 px above and below:
-        # the only way through is to the left.
+        # Closing in from the right, with still bullets above and below.
+        # Left is not the only exit: a diagonal can pass ahead of the moving
+        # bullet and finish behind it. Score that endpoint against its future
+        # position, rather than requiring the old stale-box LEFT preference.
         bullets = (
             make_bullet(30.0, 400.0, dx=-3.0, dy=0.0),
             make_bullet(0.0, 380.0, dx=0.0, dy=0.0),
@@ -196,8 +417,20 @@ class EvasivePolicyTests(unittest.TestCase):
 
         action = self.decide(enemy_bullets=bullets)
 
-        self.assertIn(Action.LEFT, action)
-        self.assertNotIn(Action.RIGHT, action)
+        self.assertFalse(action & Action.BOMB)
+        view = observe(make_snapshot(player=PLAYER, enemy_bullets=bullets))
+        _, dx, dy = next(move for move in dodging.moves(movement=view.movement)
+                         if move[0] == action & ~Action.SHOOT)
+        x, y = PLAYER
+        for frame in range(1, self.policy.horizon + 1):
+            x += dx
+            y += dy
+            self.assertFalse(any(
+                abs(x - (b.x + frame * b.dx)) <= b.width / 2 + self.policy.margin
+                and abs(y - (b.y + frame * b.dy)) <= b.height / 2 + self.policy.margin
+                for b in bullets
+            ), frame)
+        self.assertLessEqual((x - (bullets[0].x + frame * bullets[0].dx)) * bullets[0].dx, 0)
 
     def test_steps_the_other_way_when_the_bullet_is_on_the_left(self) -> None:
         bullets = (

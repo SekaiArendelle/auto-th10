@@ -289,6 +289,23 @@ def _priority(
             (math.hypot(rx + dx * t, ry + dy * t) - w - growth * min(t, GROWTH_FRAMES), t)
             for t in range(horizon + 1)
         )
+    if not circular:
+        # Rectangle clearance is the maximum of four affine functions of
+        # time, hence convex. Find its earliest discrete minimum without
+        # mistaking closest centre approach for closest edge approach.
+        # Include frame zero, as in the clipped and growing-circle paths.
+        if rx * dx >= 0 and ry * dy >= 0:
+            return max(abs(rx) - w, abs(ry) - h), 0
+        lo, hi = 0, horizon
+        while lo < hi:
+            mid = (lo + hi) // 2
+            ax, ay = abs(rx + dx * mid) - w, abs(ry + dy * mid) - h
+            bx, by = abs(rx + dx * (mid + 1)) - w, abs(ry + dy * (mid + 1)) - h
+            if (ax if ax > ay else ay) <= (bx if bx > by else by):
+                hi = mid
+            else:
+                lo = mid + 1
+        return max(abs(rx + dx * lo) - w, abs(ry + dy * lo) - h), lo
     speed_sq = dx * dx + dy * dy
     t = min(horizon, max(0.0, -(rx * dx + ry * dy) / speed_sq)) if speed_sq else 0.0
     rx += dx * t
@@ -543,18 +560,151 @@ def beam_hit(beams: Sequence[Beam], x: float, y: float, frame: int, margin: floa
     return False
 
 
+def _laser_motion(
+    lasers: Sequence[EnemyLaser], previous: Sequence[EnemyLaser], elapsed: int,
+) -> dict[int, float]:
+    """Infer mutually unique anonymous motion, keyed by current sequence index.
+
+    Missing means unknown, including ambiguity; a matched zero is measured.
+    """
+    if not lasers or not previous or elapsed <= 0:
+        return {}
+    current = [(i, laser) for i, laser in enumerate(lasers) if laser.active and laser.schedule is None]
+    prior = [(j, old) for j, old in enumerate(previous) if old.active and old.schedule is None]
+    if not current or not prior:
+        return {}
+    # Retain the existing respawn/sideways gates. Six px/tick was observed
+    # in extra volleys; twelve is a matching heuristic, not a native limit.
+    reach = 12.0 * elapsed
+    # A bin is at least as wide as the exact angular tolerance, so every
+    # compatible angle is in this bin or a wrapped neighbour.
+    angle_tolerance = 1e-6
+    bin_count = math.floor(math.tau / angle_tolerance)
+    bin_width = math.tau / bin_count
+    axes = {i: (math.cos(laser.radian), math.sin(laser.radian)) for i, laser in current}
+
+    def normalized_angle(angle: float) -> float:
+        normalized = angle % math.tau
+        # A tiny negative angle can round up to tau under Python's modulo.
+        return 0.0 if normalized == math.tau else normalized
+
+    def angle_bin(angle: float) -> int:
+        return math.floor(normalized_angle(angle) / bin_width) % bin_count
+
+    def unique(
+        left: list[tuple[int, EnemyLaser]], right: list[tuple[int, EnemyLaser]], reverse: bool,
+    ) -> dict[int, int]:
+        type Entry = tuple[float, int, EnemyLaser]
+        type Index = tuple[
+            float, float, float, float, float,
+            list[float], list[Entry], list[float], list[Entry], list[float], list[Entry],
+        ]
+        groups: dict[tuple[float, float, int], list[tuple[int, EnemyLaser]]] = {}
+        for j, beam in right:
+            groups.setdefault((beam.width, beam.height, angle_bin(beam.radian)), []).append((j, beam))
+        indices: dict[tuple[float, float, int], Index] = {}
+        for key, group in groups.items():
+            angle = (key[2] + 0.5) * bin_width
+            ux, uy = math.cos(angle), math.sin(angle)
+            across = sorted((-beam.x * uy + beam.y * ux, j, beam) for j, beam in group)
+            along = sorted((beam.x * ux + beam.y * uy, j, beam) for j, beam in group)
+            angular = sorted((normalized_angle(beam.radian) - angle, j, beam) for j, beam in group)
+            scale = max(max(abs(beam.x), abs(beam.y)) for _, beam in group)
+            angle_scale = max(abs(beam.radian) for _, beam in group)
+            indices[key] = (ux, uy, scale, angle, angle_scale,
+                            [p for p, _, _ in across], across,
+                            [p for p, _, _ in along], along,
+                            [p for p, _, _ in angular], angular)
+        matches: dict[int, int] = {}
+        for i, beam in left:
+            match = None
+            ambiguous = False
+            bucket = angle_bin(beam.radian)
+            for neighbour in ((bucket - 1) % bin_count, bucket, (bucket + 1) % bin_count):
+                index = indices.get((beam.width, beam.height, neighbour))
+                if index is None:
+                    continue
+                (ux, uy, scale, angle, angle_scale, cross_coordinates, across,
+                 along_coordinates, along, angle_coordinates, angular) = index
+                cross = -beam.x * uy + beam.y * ux
+                axial = beam.x * ux + beam.y * uy
+                # Project both points on the bucket's common axis. Forward
+                # matching uses the left beam's axis; reverse uses a right
+                # beam's axis, at most half a bin from this representative.
+                error = (bin_width if reverse else abs(math.remainder(
+                    beam.radian - angle, math.tau,
+                )))
+                # Widen only the index queries for projection roundoff; exact
+                # angle, cross-axis and distance gates below remain unchanged.
+                slack = 8 * math.ulp(max(scale, abs(beam.x), abs(beam.y), reach, 1.0))
+                cross_bound = 0.1 + reach * error + slack
+                first_cross = bisect_left(cross_coordinates, cross - cross_bound)
+                stop_cross = bisect_right(cross_coordinates, cross + cross_bound)
+                first_along = bisect_left(along_coordinates, axial - reach - slack)
+                stop_along = bisect_right(along_coordinates, axial + reach + slack)
+                # Bucket coordinates are normalized then centered, so even
+                # the 0/tau neighbours have one contiguous angular window.
+                # Outward slack covers normalization/subtraction roundoff,
+                # including exact-tolerance edges; only the exact gate decides.
+                angle_center = math.remainder(normalized_angle(beam.radian) - angle, math.tau)
+                angle_slack = 8 * math.ulp(max(angle_scale, abs(beam.radian), math.tau))
+                angle_bound = angle_tolerance + angle_slack
+                first_angle = bisect_left(angle_coordinates, angle_center - angle_bound)
+                stop_angle = bisect_right(angle_coordinates, angle_center + angle_bound)
+                order, first, stop = min(
+                    ((across, first_cross, stop_cross), (along, first_along, stop_along),
+                     (angular, first_angle, stop_angle)),
+                    key=lambda window: window[2] - window[1],
+                )
+                # No raw-record budget: scan the smallest complete window.
+                # Dense compatible sets stop on their second exact edge.
+                # Range queries can still be quadratic for adversarial sets
+                # whose windows overlap but whose exact gates reject every edge.
+                for k in range(first, stop):
+                    _, j, other = order[k]
+                    laser, old = (other, beam) if reverse else (beam, other)
+                    if abs(math.remainder(laser.radian - old.radian, math.tau)) > angle_tolerance:
+                        continue
+                    ax, ay = axes[j if reverse else i]
+                    dx, dy = laser.x - old.x, laser.y - old.y
+                    if abs(dx * ay - dy * ax) >= 0.1 or math.hypot(dx, dy) > reach:
+                        continue
+                    if match is not None:
+                        ambiguous = True
+                        break
+                    match = j
+                if ambiguous:
+                    break
+            if match is not None and not ambiguous:
+                matches[i] = match
+        return matches
+
+    forward = unique(current, prior, False)
+    if not forward:
+        return {}
+    # Only predecessors of forward-unique edges need a reverse query, but
+    # every current record must remain indexed to detect competing edges.
+    predecessors = set(forward.values())
+    backward = unique([(j, previous[j]) for j in predecessors], current, True)
+    motion: dict[int, float] = {}
+    for i, j in forward.items():
+        if backward.get(j) == i:
+            laser, old = lasers[i], previous[j]
+            ux, uy = axes[i]
+            motion[i] = ((laser.x - old.x) * ux + (laser.y - old.y) * uy) / elapsed
+    return motion
+
+
 def laser_paths(
     snapshot: Observation, previous: Sequence[EnemyLaser], elapsed: int, horizon: int, margin: float,
     *, drift_speed: float = 0.0,
 ) -> tuple[Beam, ...]:
     """Forecast scheduled segments; infer axial translation for anonymous lines."""
     tracked = {laser.schedule.track: laser for laser in previous if laser.schedule}
-    old = {laser.radian: laser for laser in previous if laser.active}
-    prior_counts = Counter(laser.radian for laser in previous if laser.active)
-    counts = Counter(laser.radian for laser in snapshot.enemy_lasers if laser.active)
+    motion = _laser_motion(snapshot.enemy_lasers, previous, elapsed)
     paths = []
     reach = (snapshot.movement.normal_speed + drift_speed) * horizon + margin
-    for laser in snapshot.enemy_lasers:
+    for i, laser in enumerate(snapshot.enemy_lasers):
         if laser.schedule:
             path = _scheduled(laser, tracked.get(laser.schedule.track), elapsed, horizon, snapshot.player, reach)
             if path:
@@ -568,15 +718,9 @@ def laser_paths(
         rx, ry = snapshot.player.x - x, snapshot.player.y - y
         if abs(rx * uy - ry * ux) > reach + width:
             continue
-        speed = 0.0
-        unique = counts[laser.radian] == prior_counts[laser.radian] == 1
-        prior = old.get(laser.radian) if unique else None
-        if elapsed and prior and prior.width == laser.width and prior.height == laser.height:
-            dx, dy = x - prior.x, y - prior.y
-            # Ignore respawns and sideways shifts. Extra volleys measured
-            # about six pixels per frame along the beam in successive reads.
-            if abs(dx * uy - dy * ux) < 0.1 and math.hypot(dx, dy) <= 12 * elapsed:
-                speed = (dx * ux + dy * uy) / elapsed
+        # Unknown correspondence retains the existing static fallback; it
+        # does not establish that the beam's future position is safe.
+        speed = motion.get(i, 0.0)
         along = rx * ux + ry * uy
         travel = speed * horizon
         if min(0.0, travel) - reach <= along <= laser.height + max(0.0, travel) + reach:

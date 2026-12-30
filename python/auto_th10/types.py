@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from ctypes import c_float
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from typing import Any, Mapping, Sequence
 
@@ -13,6 +14,17 @@ TH10_MOVEMENT = Movement(normal_speed=4.5, focus_speed=2.0, x_limit=184, top=32,
 
 _POWER_UNIT = 20
 BOMB_POWER_COST = _POWER_UNIT
+
+
+def _laser_envelope(laser: EnemyLaser) -> EnemyLaser:
+    if laser.width <= 32:
+        return laser
+    width = laser.width
+    ideal = width - (width + 16) / 3
+    # 0x41e902..0x41e914 multiplies by float32 1/3, then stores to
+    # float32. Enclose its upward rounding as well as the ideal formula.
+    native = c_float(width - (width + 16) * c_float(1 / 3).value).value
+    return replace(laser, width=max(width, 2 * ideal, 2 * native))
 
 
 class ResourceKind(IntEnum):
@@ -99,7 +111,15 @@ class Snapshot:
         return TH10_MOVEMENT
 
     def to_observation(self) -> Observation:
-        """Project the raw frame without copying the hazard arrays."""
+        """Project raw data, conservatively enveloping unknown TH10 laser classes.
+
+        The timed wide class uses (w - (w + 16) / 3) / 2 as its
+        transverse half-width for w >= 32; shared geometry uses width / 4.
+        Class identity is not exposed, so apply the wider envelope to all
+        wide beams. This can create false positives for other classes; it
+        does not resolve their identity or establish safety for all spells.
+        Raw snapshots and non-laser hazard arrays remain unchanged.
+        """
         return Observation(
             player=self.player,
             inventory=Inventory(
@@ -109,7 +129,7 @@ class Snapshot:
             score=self.score,
             enemies=self.enemies,
             enemy_bullets=self.enemy_bullets,
-            enemy_lasers=self.enemy_lasers,
+            enemy_lasers=tuple(_laser_envelope(laser) for laser in self.enemy_lasers),
             pickups=tuple(item.to_pickup() for item in self.resources),
             movement=self.movement,
         )

@@ -82,7 +82,7 @@ if(AUTO_TH10_BUILD_PYTHON)
     install(TARGETS th11_native LIBRARY DESTINATION auto_th11 RUNTIME DESTINATION auto_th11)
     install(TARGETS th15_native LIBRARY DESTINATION auto_th15 RUNTIME DESTINATION auto_th15)
     install(FILES python/auto_th15/__init__.py python/auto_th15/env.py python/auto_th15/session.py
-        DESTINATION auto_th15)
+        python/auto_th15/types.py DESTINATION auto_th15)
     install(FILES python/auto_th/__init__.py DESTINATION auto_th)
     install(FILES
         python/auto_th11/__init__.py
@@ -204,5 +204,13 @@ if(AUTO_TH10_BUILD_TESTS)
             target_compile_options(test_th11_mapping PRIVATE /U_DEBUG)
         endif()
         add_test(NAME th11_mapping COMMAND test_th11_mapping)
+
+        add_executable(test_th15_mapping tests/c/test_th15_mapping.c)
+        target_link_libraries(test_th15_mapping PRIVATE th15_core Python3::Module)
+        if(MSVC)
+            set_property(TARGET test_th15_mapping PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+            target_compile_options(test_th15_mapping PRIVATE /U_DEBUG)
+        endif()
+        add_test(NAME th15_mapping COMMAND test_th15_mapping)
     endif()
 endif()

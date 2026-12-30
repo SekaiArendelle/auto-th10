@@ -126,11 +126,17 @@ typedef struct {
     float length, width; /**< Full length and width passed to the native hit test. */
     uint32_t id; /**< Native ID, shared by segments of one curve. */
     th15_laser_kind kind; /**< Native source type. */
-    uint32_t track; /**< Live line slot, not a persistent ID. Zero for other kinds. */
+    uint32_t track; /**< Live line/infinite slot, not a persistent ID. Zero for curves. */
     int age; /**< Line age in ticks, for detecting slot reuse. */
     float growth, max_length; /**< Line hit length gain per tick and extension limit. */
     float dx, dy; /**< Native translation per tick once extension finishes. */
     float growth_inset; /**< Origin shift per unit of hit length gained. */
+    int phase; /**< Infinite: 3 warning, 4 ramp, 2 active, 5 non-colliding fade. Otherwise zero. */
+    int timer; /**< Infinite integer phase clock, advanced after the last collision test. */
+    float phase_time; /**< Infinite float phase clock used for width interpolation. */
+    int warning, widening, active, fade; /**< Infinite per-phase thresholds, not cumulative deadlines. */
+    float full_width, raw_width; /**< Infinite native target/current visual widths, before collision reduction. */
+    float clock_rate; /**< Sampled game speed; future clock changes are not predicted. */
 } th15_laser;
 
 /** @brief Snapshot-owned laser rectangle storage. */
@@ -169,7 +175,7 @@ typedef struct {
     th15_enemy_array enemies; /**< Aim targets. */
     th15_contact_array contacts; /**< Enemy contact candidates. */
     th15_bullet_array bullets; /**< Enemy projectiles. */
-    th15_laser_array lasers; /**< Laser hit rectangles; excludes telegraphs and inactive objects. */
+    th15_laser_array lasers; /**< Laser rectangles, including scheduled infinite warnings and fades. */
     th15_item_array items; /**< Active items from th15_read_snapshot_with_items(); otherwise empty. */
 } th15_snapshot;
 

@@ -10,6 +10,7 @@ static BOOL register_handler(PHANDLER_ROUTINE handler, BOOL add);
 #define th10_focus fake_focus
 #define th10_enable_background_input fake_enable
 #define th10_set_input fake_input
+#define th10_read_snapshot fake_snapshot
 #define SetConsoleCtrlHandler register_handler
 #define Sleep(ms) ((void)(ms))
 
@@ -51,6 +52,21 @@ th10_open_result fake_open(void) {
         result.tag = result.value.session ? TH10_OPEN_SUCCESS : TH10_OPEN_OUT_OF_MEMORY;
     }
     return result;
+}
+
+th10_snapshot_result fake_snapshot(th10_session *session, th10_snapshot *snapshot) {
+    (void)session;
+    /* A partial read must never be projected as a successful snapshot. */
+    snapshot->score = 123;
+    return (th10_snapshot_result){
+        .tag = TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED,
+        .value.list_limit_exceeded =
+            {
+                .array = scenario("list_lasers") ? TH10_SNAPSHOT_ENEMY_LASERS : TH10_SNAPSHOT_ENEMIES,
+                .limit = 4096,
+                .unread_node = 0x1234ABCD,
+            },
+    };
 }
 
 th10_close_result fake_close(th10_session *session) {

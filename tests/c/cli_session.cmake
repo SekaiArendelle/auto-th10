@@ -11,6 +11,30 @@ function(check_cli scenario status expected)
     endif()
 endfunction()
 
+# Both failure projections retain every structured list detail and suppress the
+# partially populated snapshot. The C dispatcher fixture never opens a game.
+function(check_list_failure scenario array json)
+    set(ENV{TH10_TEST_SCENARIO} "${scenario}")
+    if(json)
+        set(args -j snapshot)
+        set(expected_error "{\"error\":\"snapshot\",\"tag\":\"TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED\",\"array\":${array},\"limit\":4096,\"unread_node\":305441741}\n")
+    else()
+        set(args snapshot)
+        set(expected_error "snapshot failed: TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED\n  array=${array} limit=4096 unread node=0x1234abcd\n")
+    endif()
+    execute_process(COMMAND "${CLI}" ${args}
+        RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 5)
+    if(NOT "${result}" STREQUAL "1" OR NOT "${output}" STREQUAL "@open\n@close:0\n" OR
+       NOT "${error}" STREQUAL "${expected_error}")
+        message(FATAL_ERROR "${scenario} json=${json}: exit ${result}\n${output}${error}")
+    endif()
+endfunction()
+
+check_list_failure(list_enemies 0 TRUE)
+check_list_failure(list_enemies 0 FALSE)
+check_list_failure(list_lasers 2 TRUE)
+check_list_failure(list_lasers 2 FALSE)
+
 check_cli(invalid 1 "" hold unknown 1)
 check_cli(duration 2 "" hold left 0)
 check_cli(handler_error 1 "" -j hold left 1)

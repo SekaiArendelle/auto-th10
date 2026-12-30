@@ -100,10 +100,11 @@ typedef struct {
     float angle; /**< Radians. */
     bool timed; /**< False for moving lines. */
     uint32_t phase; /**< Timed only: 3 warns, 4 and 2 test contact. */
-    uint32_t track; /**< Timed line identity for adjacent observations only; storage can be reused. */
-    int32_t timer; /**< Current timed phase counter, one on its first observed frame. */
+    uint32_t track; /**< Line identity for adjacent observations only; storage can be reused. */
+    int32_t timer; /**< Timed phase counter or moving lifetime counter; native speed-scaled ticks. */
     int32_t warning, widening, active; /**< Timed phase durations in frames. */
-    float growth, max_length, target_width; /**< Timed extension per frame, length cap and full raw width. */
+    float growth, max_length, target_width; /**< Extension per frame, cap, and timed full raw width. */
+    float dx, dy; /**< Moving translation per frame after extension, scaled by native game speed. */
 } th11_laser;
 
 /** @brief Snapshot-owned enemy storage. */

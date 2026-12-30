@@ -182,6 +182,11 @@ static int raise_snapshot_result(th10_snapshot_result result) {
                          result.value.allocation_failed.element_size);
             return -1;
         }
+        case TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED:
+            PyErr_Format(PyExc_RuntimeError, "%s list did not terminate after %zu nodes; unread node 0x%zx",
+                         snapshot_array_name(result.value.list_limit_exceeded.array),
+                         result.value.list_limit_exceeded.limit, (size_t)result.value.list_limit_exceeded.unread_node);
+            return -1;
         case TH10_SNAPSHOT_SUCCESS:
             break;
     }

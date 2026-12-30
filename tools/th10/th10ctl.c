@@ -173,6 +173,7 @@ static const char *snapshot_tag_name(th10_snapshot_result_tag tag) {
         RETURN_TAG_NAME(TH10_SNAPSHOT_NOT_IN_GAME)
         RETURN_TAG_NAME(TH10_SNAPSHOT_READ_FAILED)
         RETURN_TAG_NAME(TH10_SNAPSHOT_ALLOCATION_FAILED)
+        RETURN_TAG_NAME(TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED)
     }
     return "TH10_SNAPSHOT_UNKNOWN";
 }
@@ -459,6 +460,11 @@ static void print_snapshot_failure(const th10_snapshot_result *result, bool json
                     result->value.allocation_failed.requested_capacity,
                     result->value.allocation_failed.element_size);
             break;
+        case TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED:
+            fprintf(stderr, ",\"array\":%u,\"limit\":%zu,\"unread_node\":%zu",
+                    (unsigned int)result->value.list_limit_exceeded.array, result->value.list_limit_exceeded.limit,
+                    (size_t)result->value.list_limit_exceeded.unread_node);
+            break;
         case TH10_SNAPSHOT_SUCCESS:
         case TH10_SNAPSHOT_INVALID_ARGUMENT:
         case TH10_SNAPSHOT_NOT_IN_GAME:
@@ -472,6 +478,11 @@ static void print_snapshot_failure(const th10_snapshot_result *result, bool json
                     (unsigned long)result->value.read_failed.address,
                     result->value.read_failed.requested_size, result->value.read_failed.bytes_read,
                     (unsigned long)result->value.read_failed.win32_error);
+        }
+        if (result->tag == TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED) {
+            fprintf(stderr, "  array=%u limit=%zu unread node=0x%zx\n",
+                    (unsigned int)result->value.list_limit_exceeded.array, result->value.list_limit_exceeded.limit,
+                    (size_t)result->value.list_limit_exceeded.unread_node);
         }
         if (result->tag == TH10_SNAPSHOT_NOT_IN_GAME) {
             fputs("  hint: start a stage; the addresses are only valid in game\n", stderr);
