@@ -348,7 +348,7 @@ class StepTests(unittest.TestCase):
 
     def test_a_failed_step_requires_another_reset(self) -> None:
         session = FakeSession(freeze_after=2)
-        env = make_environment(session, frame_timeout_s=0.02)
+        env = make_environment(session, frame_timeout_s=0.02, stall_timeout_s=0.02)
         env.reset()
 
         with self.assertRaises(NotInStage):
@@ -440,14 +440,97 @@ class StepTests(unittest.TestCase):
             env.step(Action.SHOOT)
 
     def test_step_stops_when_the_game_stops_advancing(self) -> None:
-        # Two reads of the clock while it is moving get the episode started; after
-        # that it freezes, which is what a pause in the middle looks like.
         session = FakeSession(freeze_after=2)
-        env = make_environment(session, frame_timeout_s=0.02)
+        env = make_environment(session)
         env.reset()
 
-        with self.assertRaises(NotInStage):
-            env.step(Action.NONE)
+        with mock.patch.object(env_module.time, "monotonic", side_effect=range(100)):
+            with mock.patch.object(env_module.time, "sleep"):
+                with self.assertRaisesRegex(NotInStage, "for 30 s.*stalled"):
+                    env.step(Action.RIGHT)
+
+        self.assertEqual(session.inputs[-1], Action.NONE)
+        with self.assertRaisesRegex(NotInStage, "call reset"):
+            env.step(Action.RIGHT)
+
+    def test_step_waits_for_a_window_drag_then_counts_only_game_frames(self) -> None:
+        session = FakeSession(
+            frame_values=(100, 101, 101, 101, 101, 102),
+            snapshots=(make_snapshot(score=5), make_snapshot(score=5), make_snapshot(score=10)),
+        )
+        env = make_environment(session)
+        env.reset()
+
+        with mock.patch.object(env_module.time, "monotonic", side_effect=range(100)):
+            with mock.patch.object(env_module.time, "sleep") as sleep:
+                transition = env.step(Action.RIGHT)
+
+        self.assertEqual(transition.next_observation.snapshot.score, 10)
+        self.assertEqual(transition.frames, 1)
+        self.assertEqual(env.frames, 1)
+        self.assertFalse(transition.terminated)
+        self.assertEqual(session.inputs, [Action.RIGHT])
+        sleep.assert_called_with(0.010)
+
+    def test_step_refuses_menus_during_a_stall_without_resuming_them(self) -> None:
+        for kind in (
+            ScreenKind.PAUSE_MENU,
+            ScreenKind.PAUSE_CONFIRM,
+            ScreenKind.MENU,
+            ScreenKind.NAME_ENTRY,
+        ):
+            with self.subTest(kind=kind):
+                session = FakeSession(freeze_after=2)
+                env = make_environment(session)
+                env.reset()
+                session.screen_kind = kind
+
+                with mock.patch.object(env_module.time, "monotonic", side_effect=range(100)):
+                    with mock.patch.object(env_module.time, "sleep"):
+                        with self.assertRaisesRegex(NotInStage, "opened a menu"):
+                            env.step(Action.RIGHT)
+
+                self.assertEqual(session.inputs, [Action.RIGHT, Action.NONE])
+
+    def test_step_refuses_leaving_the_stage_during_a_stall(self) -> None:
+        session = FakeSession(freeze_after=2, scenes=(Scene.STAGE, Scene.MENU))
+        env = make_environment(session)
+        env.reset()
+
+        with mock.patch.object(env_module.time, "monotonic", side_effect=range(100)):
+            with mock.patch.object(env_module.time, "sleep"):
+                with self.assertRaisesRegex(NotInStage, "left the stage"):
+                    env.step(Action.RIGHT)
+
+        self.assertEqual(session.inputs[-1], Action.NONE)
+
+    def test_step_checks_for_endings_while_waiting_through_a_stall(self) -> None:
+        for ending in (make_snapshot(game_over=True), make_snapshot(cleared=True)):
+            with self.subTest(ending=ending):
+                session = FakeSession(
+                    freeze_after=2,
+                    snapshots=(make_snapshot(), make_snapshot(), ending),
+                )
+                env = make_environment(session)
+                env.reset()
+
+                with mock.patch.object(env_module.time, "monotonic", side_effect=range(100)):
+                    with mock.patch.object(env_module.time, "sleep"):
+                        transition = env.step(Action.RIGHT)
+
+                self.assertTrue(transition.terminated)
+                self.assertEqual(transition.frames, 0)
+                self.assertEqual(transition.cleared, ending.cleared)
+                self.assertEqual(session.inputs[-1], Action.NONE)
+
+    def test_interrupting_a_stalled_step_releases_input(self) -> None:
+        session = FakeSession(freeze_after=2)
+        env = make_environment(session)
+        env.reset()
+
+        with mock.patch.object(env_module.time, "sleep", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                env.step(Action.RIGHT)
 
         self.assertEqual(session.inputs[-1], Action.NONE)
 

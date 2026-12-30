@@ -179,10 +179,14 @@ class Th10Env:
         *,
         settings: Settings = EVAL_PRESET,
         frame_timeout_s: float = 2.0,
+        stall_timeout_s: float = 30.0,
         transition_timeout_s: float = 10.0,
     ) -> None:
         self.settings = settings
         self.frame_timeout_s = frame_timeout_s
+        # Window drags can suspend gameplay without opening a pause menu.
+        # Match TH11's stall budget without extending pause/resume deadlines.
+        self.stall_timeout_s = stall_timeout_s
         self.transition_timeout_s = transition_timeout_s
         self.session = Session(background_input=True)
         self._snapshot: Snapshot | None = None
@@ -510,8 +514,12 @@ class Th10Env:
         run is over. Between stages the clock can change before the next stage
         object exists. That is a loading gap, not the end of the episode: release
         the held action and wait separately for the snapshot to become readable.
+        A window drag can also stop the clock while the run remains live. Keep
+        that step pending within the longer stall budget, without resuming menus.
         """
-        frame_deadline = time.monotonic() + self.frame_timeout_s
+        started = time.monotonic()
+        frame_deadline = started + self.frame_timeout_s
+        stall_deadline = started + self.stall_timeout_s
         transition_deadline: float | None = None
         input_released = False
         while True:
@@ -544,11 +552,23 @@ class Th10Env:
                         f"the game left the stage: the frame counter stayed at {frames} for "
                         f"{self.frame_timeout_s:g} s"
                     )
-                raise NotInStage(
-                    f"the stage frame counter stayed at {frames} for {self.frame_timeout_s:g} s: "
-                    "the game is paused, loading, or gone"
-                )
-            time.sleep(self.poll_seconds)
+                if self.session.screen().kind in (
+                    ScreenKind.PAUSE_MENU,
+                    ScreenKind.PAUSE_CONFIRM,
+                    ScreenKind.MENU,
+                    ScreenKind.NAME_ENTRY,
+                ):
+                    raise NotInStage("the game opened a menu while waiting for the next frame")
+                if time.monotonic() >= stall_deadline:
+                    raise NotInStage(
+                        f"the stage frame counter stayed at {frames} for "
+                        f"{self.stall_timeout_s:g} s: the game is stalled"
+                    )
+            # Back off during a long stall, but still poll faster than 60 Hz.
+            delay = self.poll_seconds
+            if time.monotonic() - started >= 1.0:
+                delay = max(delay, 0.010)
+            time.sleep(delay)
 
     def _wait_until_paused(self) -> tuple[int, Snapshot | None]:
         """Wait for the pause menu or a terminal snapshot at the boundary.
