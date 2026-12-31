@@ -13,12 +13,12 @@ struct th15_session {
 
 static th15_result fake_start(th15_session *session) {
     session->foreground_starts++;
-    return (th15_result){TH15_OK};
+    return (th15_result){.tag = TH15_OK};
 }
 
 static th15_result fake_background(th15_session *session) {
     session->background_starts++;
-    return (th15_result){TH15_OK};
+    return (th15_result){.tag = TH15_OK};
 }
 
 static th15_result fake_input(th15_session *session, unsigned mask) {
@@ -40,20 +40,20 @@ static th15_result fake_input(th15_session *session, unsigned mask) {
         if (session->change_stage)
             session->state.stage++;
     }
-    return (th15_result){TH15_OK};
+    return (th15_result){.tag = TH15_OK};
 }
 
 static th15_result fake_status(const th15_session *session, th15_status *state) {
-    if (session->fail_poll && session->mask == TH15_LEFT)
-        return (th15_result){TH15_NOT_LOADED};
     *state = session->state;
-    return (th15_result){TH15_OK};
+    if (session->fail_poll && session->mask == TH15_LEFT)
+        return (th15_result){.tag = TH15_NOT_LOADED};
+    return (th15_result){.tag = TH15_OK};
 }
 
 static th15_result fake_snapshot(const th15_session *session, th15_snapshot *snapshot) {
     (void)session;
     (void)snapshot;
-    return (th15_result){TH15_OK};
+    return (th15_result){.tag = TH15_OK};
 }
 
 #define th15_start fake_start
@@ -63,24 +63,16 @@ static th15_result fake_snapshot(const th15_session *session, th15_snapshot *sna
 #define th15_read_status fake_status
 #define th15_read_snapshot fake_snapshot
 #define main cli_main
-#include "../../tools/th15/th15ctl.c"
+#include "../../../tools/th15/th15ctl.c"
 #undef main
 
-#define CHECK(expr) \
-    do { \
-        if (!(expr)) { \
-            fprintf(stderr, "Failed: %s\n", #expr); \
-            return 1; \
-        } \
-    } while (0)
+#include "test.h"
 
-int main(void) {
+static void test_hold_arguments(test_context *test) {
     char *args[] = {"600", "left", "focus", "shoot"};
-    int steps;
-    unsigned mask;
-    th15_snapshot snapshot = {0};
-    th15_status paused = {.loaded = true, .stage = 1, .clock = 50, .menu = 1, .mode = 0x100, .page = 6};
-    th15_session session = {.state = paused};
+    int steps = 0;
+    unsigned mask = 0;
+    InterlockedExchange(&interrupted, 0);
     CHECK(parse_hold(4, args, &steps, &mask));
     CHECK(steps == 600 && mask == (TH15_LEFT | TH15_FOCUS | TH15_SHOOT));
     CHECK(!parse_hold(1, args, &steps, &mask));
@@ -93,6 +85,13 @@ int main(void) {
     args[0] = "1";
     args[1] = "escape";
     CHECK(!parse_hold(4, args, &steps, &mask));
+}
+
+static void test_hold_pause_and_failure_cleanup(test_context *test) {
+    th15_snapshot snapshot = {0};
+    th15_status paused = {.loaded = true, .stage = 1, .clock = 50, .menu = 1, .mode = 0x100, .page = 6};
+    th15_session session = {.state = paused};
+    InterlockedExchange(&interrupted, 0);
     session.state.mode = 0;
     CHECK(!hold(&session, &snapshot, 2, TH15_LEFT, false));
     session.state = paused;
@@ -128,6 +127,13 @@ int main(void) {
     session = (th15_session){.state = paused, .change_stage = true};
     CHECK(!hold(&session, &snapshot, 2, TH15_LEFT, false));
     CHECK(!session.escapes && session.presses == 1 && !session.mask);
+}
+
+static void test_clock_rollback_and_interrupt(test_context *test) {
+    th15_snapshot snapshot = {0};
+    th15_status paused = {.loaded = true, .stage = 1, .clock = 50, .menu = 1, .mode = 0x100, .page = 6};
+    th15_session session = {.state = paused};
+    InterlockedExchange(&interrupted, 0);
     session = (th15_session){.state = paused, .reset_clock = true};
     CHECK(!hold(&session, &snapshot, 2, TH15_LEFT, false));
     CHECK(session.escapes == 1 && session.presses == 1 && !session.mask);
@@ -139,5 +145,12 @@ int main(void) {
     CHECK(interrupt(CTRL_C_EVENT) && cancelled());
     CHECK(!hold(&session, &snapshot, 2, TH15_LEFT, false));
     CHECK(!session.escapes && !session.presses && !session.mask);
-    return 0;
+}
+
+int main(void) {
+    test_context context = {0};
+    RUN_TEST(&context, test_hold_arguments);
+    RUN_TEST(&context, test_hold_pause_and_failure_cleanup);
+    RUN_TEST(&context, test_clock_rollback_and_interrupt);
+    return test_result(&context);
 }

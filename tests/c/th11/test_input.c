@@ -1,5 +1,5 @@
 /* Exercise setup rollback and lease ownership without a window or keyboard queue. */
-#include "../../src/th11/internal.h"
+#include "../../../src/th11/internal.h"
 #include <stdlib.h>
 
 static int lease, process, leases, closed_processes;
@@ -48,20 +48,16 @@ th11_result th11_keyboard_state(const th11_session *session, bool *polling) {
     #undef PeekMessageW
 #endif
 #define PeekMessageW(msg, w, a, b, c) ((void)(msg))
-#include "../../src/th11/session.c"
+#include "../../../src/th11/session.c"
 #define th11_owns_window(p, w) TRUE
-#include "../../src/th11/input.c"
+#include "../../../src/th11/input.c"
 
-#define CHECK(expr) \
-    do { \
-        if (!(expr)) \
-            return __LINE__; \
-    } while (0)
+#include "test.h"
 
-int main(void) {
+static void test_failed_detach_retains_lease(test_context *test) {
     th11_session *session = calloc(1, sizeof(*session));
     th11_session other = {.process = &process, .window = (HWND)&process};
-    CHECK(session);
+    REQUIRE(session);
     *session = other;
     CHECK(th11_start(session).tag == TH11_WIN32_ERROR);
     CHECK(!attached && !leases && !session->owner);
@@ -76,7 +72,13 @@ int main(void) {
     th11_close(session);
     CHECK(attached && closed_processes == 1 && leases == 1 && shutdown_hook);
     CHECK(th11_start(&other).tag == TH11_INPUT_UNAVAILABLE && leases == 1);
-    shutdown_hook();
+    if (shutdown_hook)
+        shutdown_hook();
     CHECK(!leases);
-    return 0;
+}
+
+int main(void) {
+    test_context context = {0};
+    RUN_TEST(&context, test_failed_detach_retains_lease);
+    return test_result(&context);
 }

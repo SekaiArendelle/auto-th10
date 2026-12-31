@@ -13,7 +13,7 @@ struct th11_session {
 
 static th11_result fake_start(th11_session *session) {
     (void)session;
-    return (th11_result){TH11_OK};
+    return (th11_result){.tag = TH11_OK};
 }
 
 static th11_result fake_input(th11_session *session, unsigned mask) {
@@ -28,20 +28,20 @@ static th11_result fake_input(th11_session *session, unsigned mask) {
         if (session->change_stage)
             session->state.stage++;
     }
-    return (th11_result){TH11_OK};
+    return (th11_result){.tag = TH11_OK};
 }
 
 static th11_result fake_status(const th11_session *session, th11_status *state) {
-    if (session->fail_poll && session->mask == TH11_LEFT)
-        return (th11_result){TH11_NOT_LOADED};
     *state = session->state;
-    return (th11_result){TH11_OK};
+    if (session->fail_poll && session->mask == TH11_LEFT)
+        return (th11_result){.tag = TH11_NOT_LOADED};
+    return (th11_result){.tag = TH11_OK};
 }
 
 static th11_result fake_snapshot(const th11_session *session, th11_snapshot *snapshot) {
     (void)session;
     (void)snapshot;
-    return (th11_result){TH11_OK};
+    return (th11_result){.tag = TH11_OK};
 }
 
 #define th11_start fake_start
@@ -49,24 +49,16 @@ static th11_result fake_snapshot(const th11_session *session, th11_snapshot *sna
 #define th11_read_status fake_status
 #define th11_read_snapshot fake_snapshot
 #define main cli_main
-#include "../../tools/th11/th11ctl.c"
+#include "../../../tools/th11/th11ctl.c"
 #undef main
 
-#define CHECK(expr) \
-    do { \
-        if (!(expr)) { \
-            fprintf(stderr, "Failed: %s\n", #expr); \
-            return 1; \
-        } \
-    } while (0)
+#include "test.h"
 
-int main(void) {
+static void test_hold_arguments(test_context *test) {
     char *args[] = {"600", "left", "focus", "shoot"};
-    int steps;
-    unsigned mask;
-    th11_snapshot snapshot = {0};
-    th11_status paused = {.loaded = true, .stage = 1, .clock = 50, .menu = 3};
-    th11_session session = {.state = paused};
+    int steps = 0;
+    unsigned mask = 0;
+    InterlockedExchange(&interrupted, 0);
     CHECK(parse_hold(4, args, &steps, &mask));
     CHECK(steps == 600 && mask == (TH11_LEFT | TH11_FOCUS | TH11_SHOOT));
     CHECK(!parse_hold(1, args, &steps, &mask));
@@ -79,6 +71,13 @@ int main(void) {
     args[0] = "1";
     args[1] = "escape";
     CHECK(!parse_hold(4, args, &steps, &mask));
+}
+
+static void test_hold_pause_and_failure_cleanup(test_context *test) {
+    th11_snapshot snapshot = {0};
+    th11_status paused = {.loaded = true, .stage = 1, .clock = 50, .menu = 3};
+    th11_session session = {.state = paused};
+    InterlockedExchange(&interrupted, 0);
     session.state.cursor = 1;
     CHECK(!hold(&session, &snapshot, 2, TH11_LEFT));
     CHECK(!session.escapes && !session.presses);
@@ -91,6 +90,12 @@ int main(void) {
     session = (th11_session){.state = paused, .change_stage = true};
     CHECK(!hold(&session, &snapshot, 2, TH11_LEFT));
     CHECK(session.escapes == 1 && session.presses == 1 && !session.mask);
+}
+
+static void test_clock_rollback_and_interrupt(test_context *test) {
+    th11_status paused = {.loaded = true, .stage = 1, .clock = 50, .menu = 3};
+    th11_session session = {.state = paused};
+    InterlockedExchange(&interrupted, 0);
     /* The game advanced from the sampled 50 to 55 before the press. */
     session = (th11_session){.state = paused};
     session.state.menu = 0;
@@ -101,5 +106,12 @@ int main(void) {
     CHECK(interrupt(CTRL_C_EVENT) && cancelled());
     CHECK(!step(&session, &session.state, TH11_LEFT));
     CHECK(session.presses == 1 && !session.mask);
-    return 0;
+}
+
+int main(void) {
+    test_context context = {0};
+    RUN_TEST(&context, test_hold_arguments);
+    RUN_TEST(&context, test_hold_pause_and_failure_cleanup);
+    RUN_TEST(&context, test_clock_rollback_and_interrupt);
+    return test_result(&context);
 }

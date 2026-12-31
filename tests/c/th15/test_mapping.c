@@ -1,7 +1,9 @@
 /* Exercise TH15's private wire format without a game or process attachment. */
-#include "../../python/auto_th15/_native.c"
+#include "../../../python/auto_th15/_native.c"
 
-int main(void) {
+#include "test.h"
+
+static void test_infinite_laser_wire_format(test_context *test) {
     th15_laser laser = {.x = 12,
                         .y = 15,
                         .width = 1,
@@ -22,8 +24,6 @@ int main(void) {
                         .clock_rate = 0.5f};
     th15_snapshot sample = {.lasers = {&laser, 1, 1}};
     PyObject *actual, *expected, *rows, *globals;
-    bool ok;
-    Py_Initialize();
     actual = snapshot_value(&sample);
     globals = PyDict_New();
     expected = globals ? PyRun_String("(12,15,1,90,0.5,17,1,45056,0,0,0,0,0,0,3,7,7.5,20,30,60,31,48,2,0.5)",
@@ -31,12 +31,18 @@ int main(void) {
                        : NULL;
     Py_XDECREF(globals);
     rows = actual ? PyTuple_GetItem(actual, 10) : NULL;
-    ok = rows && expected && PyTuple_Size(rows) == 1 &&
-         PyObject_RichCompareBool(PyTuple_GetItem(rows, 0), expected, Py_EQ) == 1;
+    CHECK(rows && expected && PyTuple_Size(rows) == 1 &&
+          PyObject_RichCompareBool(PyTuple_GetItem(rows, 0), expected, Py_EQ) == 1);
     Py_XDECREF(actual);
     Py_XDECREF(expected);
     if (PyErr_Occurred())
         PyErr_Print();
+}
+
+int main(void) {
+    test_context context = {0};
+    Py_Initialize();
+    RUN_TEST(&context, test_infinite_laser_wire_format);
     Py_Finalize();
-    return ok ? 0 : 1;
+    return test_result(&context);
 }

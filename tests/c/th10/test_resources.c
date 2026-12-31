@@ -1,6 +1,6 @@
 /* Exercise the private reader against a byte image, without opening the game.
  * Keep the fixture independent of the reader's offsets and slot count. */
-#include "../../src/th10/snapshot.c"
+#include "../../../src/th10/snapshot.c"
 
 #include <stdio.h>
 #include <string.h>
@@ -57,25 +57,31 @@ bool th10_read_memory(th10_session *session, uintptr_t address, void *output, si
     return true;
 }
 
-static bool check_array_growth(void) {
+#include "test.h"
+
+static void test_array_growth(test_context *test) {
     th10_resource_array drops = {0};
     size_t capacity = 42;
-    bool ok = true;
-
+    void *unexpected;
     for (size_t i = 0; i < 33; ++i) {
         if (!append_resource(&drops, (th10_resource){.x = (float)i})) {
-            ok = false;
-            break;
+            CHECK(false);
+            free(drops.data);
+            return;
         }
     }
-    ok = ok && drops.size == 33 && drops.capacity >= drops.size && drops.data[0].x == 0.0f &&
-         drops.data[16].x == 16.0f && drops.data[32].x == 32.0f;
+    CHECK(drops.size == 33 && drops.capacity >= drops.size && drops.data[0].x == 0.0f && drops.data[16].x == 16.0f &&
+          drops.data[32].x == 32.0f);
     free(drops.data);
-
     /* Reject overflow before allocating and leave the output untouched. */
-    return ok && snapshot_next_capacity(SIZE_MAX) == SIZE_MAX &&
-           snapshot_grow_array(NULL, SIZE_MAX, 1, &capacity) == NULL &&
-           snapshot_grow_array(NULL, 16, SIZE_MAX, &capacity) == NULL && capacity == 42;
+    CHECK(snapshot_next_capacity(SIZE_MAX) == SIZE_MAX);
+    unexpected = snapshot_grow_array(NULL, SIZE_MAX, 1, &capacity);
+    CHECK(unexpected == NULL);
+    free(unexpected);
+    unexpected = snapshot_grow_array(NULL, 16, SIZE_MAX, &capacity);
+    CHECK(unexpected == NULL);
+    free(unexpected);
+    CHECK(capacity == 42);
 }
 
 static void put_word(reader_fixture *fixture, size_t offset, uint32_t value) {
@@ -100,7 +106,7 @@ static void make_list(reader_fixture *fixture, bool lasers, bool hidden, size_t 
     }
 }
 
-static bool check_linked_lists(reader_fixture *fixture) {
+static void check_linked_lists(test_context *test, reader_fixture *fixture) {
     const struct {
         size_t count;
         bool cycle;
@@ -108,14 +114,11 @@ static bool check_linked_lists(reader_fixture *fixture) {
 
     th10_session session = {.process = fixture};
     th10_snapshot snapshot;
-    bool ok = true;
 
     /* These values are an append-only ABI contract. */
-    if (TH10_SNAPSHOT_SUCCESS != 0 || TH10_SNAPSHOT_INVALID_ARGUMENT != 1 || TH10_SNAPSHOT_NOT_IN_GAME != 2 ||
-        TH10_SNAPSHOT_READ_FAILED != 3 || TH10_SNAPSHOT_ALLOCATION_FAILED != 4 ||
-        TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED != 5) {
-        return false;
-    }
+    CHECK(TH10_SNAPSHOT_SUCCESS == 0 && TH10_SNAPSHOT_INVALID_ARGUMENT == 1 && TH10_SNAPSHOT_NOT_IN_GAME == 2 &&
+          TH10_SNAPSHOT_READ_FAILED == 3 && TH10_SNAPSHOT_ALLOCATION_FAILED == 4 &&
+          TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED == 5);
     th10_snapshot_init(&snapshot);
     for (size_t kind = 0; kind < 3; ++kind) {
         bool lasers = kind == 0;
@@ -131,51 +134,52 @@ static bool check_linked_lists(reader_fixture *fixture) {
 
             make_list(fixture, lasers, hidden, count, cases[c].cycle);
             result = th10_read_snapshot(&session, &snapshot);
-            ok = ok && fixture->next_reads == visited &&
-                 (lasers ? snapshot.enemy_lasers.size : snapshot.enemies.size) == expected_size;
+            CHECK(fixture->next_reads == visited &&
+                  (lasers ? snapshot.enemy_lasers.size : snapshot.enemies.size) == expected_size);
             if (failed) {
                 uintptr_t unread = cases[c].cycle ? 0x10001 + (4096 % count) * 0x50 : 0x10001 + 4096 * 0x50;
-                ok = ok && result.tag == TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED &&
-                     result.value.list_limit_exceeded.array ==
-                         (lasers ? TH10_SNAPSHOT_ENEMY_LASERS : TH10_SNAPSHOT_ENEMIES) &&
-                     result.value.list_limit_exceeded.limit == 4096 &&
-                     result.value.list_limit_exceeded.unread_node == unread;
+                CHECK(result.tag == TH10_SNAPSHOT_LIST_LIMIT_EXCEEDED &&
+                      result.value.list_limit_exceeded.array ==
+                          (lasers ? TH10_SNAPSHOT_ENEMY_LASERS : TH10_SNAPSHOT_ENEMIES) &&
+                      result.value.list_limit_exceeded.limit == 4096 &&
+                      result.value.list_limit_exceeded.unread_node == unread);
             }
             else {
-                ok = ok && result.tag == TH10_SNAPSHOT_SUCCESS;
+                CHECK(result.tag == TH10_SNAPSHOT_SUCCESS);
                 if (lasers && count != 0) {
-                    ok = ok && snapshot.enemy_lasers.data[count - 1].x == 12.0f &&
-                         snapshot.enemy_lasers.data[count - 1].y == 24.0f;
+                    CHECK(snapshot.enemy_lasers.size >= count && snapshot.enemy_lasers.data &&
+                          snapshot.enemy_lasers.data[count - 1].x == 12.0f &&
+                          snapshot.enemy_lasers.data[count - 1].y == 24.0f);
                 }
             }
             storage = lasers ? (void *)snapshot.enemy_lasers.data : (void *)snapshot.enemies.data;
             capacity = lasers ? snapshot.enemy_lasers.capacity : snapshot.enemies.capacity;
             th10_snapshot_clear(&snapshot);
-            ok = ok && snapshot.enemies.size == 0 && snapshot.enemy_lasers.size == 0 &&
-                 (lasers ? (void *)snapshot.enemy_lasers.data : (void *)snapshot.enemies.data) == storage &&
-                 (lasers ? snapshot.enemy_lasers.capacity : snapshot.enemies.capacity) == capacity;
+            CHECK(snapshot.enemies.size == 0 && snapshot.enemy_lasers.size == 0 &&
+                  (lasers ? (void *)snapshot.enemy_lasers.data : (void *)snapshot.enemies.data) == storage &&
+                  (lasers ? snapshot.enemy_lasers.capacity : snapshot.enemies.capacity) == capacity);
             /* Repair the list and reuse retained storage after every failure. */
             make_list(fixture, lasers, false, 2, false);
             result = th10_read_snapshot(&session, &snapshot);
-            ok = ok && result.tag == TH10_SNAPSHOT_SUCCESS && fixture->next_reads == 2 &&
-                 (lasers ? snapshot.enemy_lasers.size : snapshot.enemies.size) == 2;
-            if (!ok) {
-                fprintf(stderr, "Linked list fixture failed: kind=%zu case=%zu tag=%u\n", kind, c,
-                        (unsigned int)result.tag);
-                goto done;
-            }
+            CHECK(result.tag == TH10_SNAPSHOT_SUCCESS && fixture->next_reads == 2 &&
+                  (lasers ? snapshot.enemy_lasers.size : snapshot.enemies.size) == 2);
         }
     }
-done:
     th10_snapshot_destroy(&snapshot);
     th10_snapshot_destroy(&snapshot);
-    ok = ok && snapshot.enemies.data == NULL && snapshot.enemies.capacity == 0 && snapshot.enemy_lasers.data == NULL &&
-         snapshot.enemy_lasers.capacity == 0;
+    CHECK(snapshot.enemies.data == NULL && snapshot.enemies.capacity == 0 && snapshot.enemy_lasers.data == NULL &&
+          snapshot.enemy_lasers.capacity == 0);
     memset(fixture, 0, sizeof(*fixture));
-    return ok;
 }
 
-int main(void) {
+static void test_linked_list_limits_and_reuse(test_context *test) {
+    reader_fixture *fixture = calloc(1, sizeof(*fixture));
+    REQUIRE(fixture);
+    check_linked_lists(test, fixture);
+    free(fixture);
+}
+
+static void test_resource_pool_boundaries(test_context *test) {
     reader_fixture *fixture = calloc(1, sizeof(*fixture));
     unsigned char *manager = fixture == NULL ? NULL : fixture->image;
     th10_session session = {.process = fixture};
@@ -185,16 +189,8 @@ int main(void) {
     const uint32_t alternate[] = {1, 10, 1};
     const uint32_t cancel[] = {5, 8, 8};
     const float position[] = {-33.5f, 72.0f};
-    bool ok;
 
-    if (manager == NULL) {
-        return 1;
-    }
-    if (!check_array_growth() || !check_linked_lists(fixture)) {
-        fputs("Snapshot array growth or linked list integrity failed\n", stderr);
-        free(fixture);
-        return 1;
-    }
+    REQUIRE(manager);
     memcpy(manager + 0x3F0, inactive, sizeof(inactive));
     memcpy(manager + 0x3F0 + 0x3F0, alternate, sizeof(alternate));
     memcpy(manager + 0x3F0 + 0x3C0, position, sizeof(position));
@@ -202,14 +198,18 @@ int main(void) {
 
     th10_snapshot_init(&snapshot);
     result = read_resources(&session, &snapshot);
-    ok = result.tag == TH10_SNAPSHOT_SUCCESS && snapshot.resources.size == 2 &&
-         snapshot.resources.data[0].x == position[0] && snapshot.resources.data[0].y == position[1] &&
-         snapshot.resources.data[0].kind == TH10_RESOURCE_SMALL_POWER_ALT &&
-         snapshot.resources.data[1].kind == TH10_RESOURCE_CANCEL;
+    CHECK(result.tag == TH10_SNAPSHOT_SUCCESS && snapshot.resources.size == 2 &&
+          snapshot.resources.data[0].x == position[0] && snapshot.resources.data[0].y == position[1] &&
+          snapshot.resources.data[0].kind == TH10_RESOURCE_SMALL_POWER_ALT &&
+          snapshot.resources.data[1].kind == TH10_RESOURCE_CANCEL);
     th10_snapshot_destroy(&snapshot);
     free(fixture);
-    if (!ok) {
-        fputs("Expected alternate power in slot 1 and cancel in slot 2197\n", stderr);
-    }
-    return ok ? 0 : 1;
+}
+
+int main(void) {
+    test_context context = {0};
+    RUN_TEST(&context, test_array_growth);
+    RUN_TEST(&context, test_linked_list_limits_and_reuse);
+    RUN_TEST(&context, test_resource_pool_boundaries);
+    return test_result(&context);
 }
