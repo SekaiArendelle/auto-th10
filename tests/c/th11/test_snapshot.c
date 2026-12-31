@@ -1,4 +1,4 @@
-#include "../../src/th11/internal.h"
+#include "../../../src/th11/internal.h"
 #include <math.h>
 #include <string.h>
 
@@ -78,30 +78,16 @@ bool th11_read_memory(const th11_session *session, uintptr_t at, void *out, size
     return true;
 }
 
-#include "../../src/th11/snapshot.c"
+#include "../../../src/th11/snapshot.c"
 
-#define CHECK(expr) \
-    do { \
-        if (!(expr)) \
-            return __LINE__; \
-    } while (0)
+#include "test.h"
 
-static int check(fixture *scene, th11_snapshot *s) {
-    const th11_session session = {.process = scene};
-    th11_status status;
+static void setup_scene(fixture *scene) {
     const float sizes[] = {40, 40, 16, 16};
-    const uint32_t flags[] = {0, 2, 0x400000, 0, 0, 0x20};
-    const int timers[] = {-1, 0, 0, 1, 0, 0};
-    const uint32_t callbacks[] = {0, 0, 0, 0, 1, 0};
-    const unsigned char shots[] = {0, 8, 10, 2, 0x12, 2};
     const float hitbox[] = {14, 6};
-    const uint32_t type = 0x494a64, timed = 0x494abc, next = 0x3000;
-    const uint32_t phases[] = {3, 4, 2, 2, 2, 5};
-    const float widths[] = {2, 8, 16, 32, 56, 8};
+    const uint32_t type = 0x494a64, next = 0x3000;
     const float origin[] = {-77, 115};
     const float geometry[][3] = {{3.125f, 7.875f, 12}, {0, 128, 16}};
-    const float invalid = NAN, negative = -1;
-    th11_enemy *storage;
     for (int i = 0; i < 2; i++) {
         memcpy(scene->rows[i], &type, sizeof(type));
         memcpy(scene->rows[i] + 0x3c, origin, sizeof(origin));
@@ -116,12 +102,19 @@ static int check(fixture *scene, th11_snapshot *s) {
     memcpy(scene->rows[0] + 8, &next, sizeof(next));
     memcpy(scene->enemy + 0x110c, sizes, sizeof(sizes));
     memcpy(scene->bullet + 0x45c, hitbox, sizeof(hitbox));
-    CHECK(th11_read_status(&session, &status).tag == TH11_OK && status.loaded && !status.cleared);
+}
+
+static void check_moving_lasers_and_storage(test_context *test, fixture *scene, const th11_session *session,
+                                            th11_snapshot *s) {
+    th11_status status;
+    th11_enemy *storage;
+    CHECK(th11_read_status(session, &status).tag == TH11_OK && status.loaded && !status.cleared);
     scene->dialogue_flags = 0x236;
-    CHECK(th11_read_status(&session, &status).tag == TH11_OK && status.cleared);
+    CHECK(th11_read_status(session, &status).tag == TH11_OK && status.cleared);
     scene->dialogue_flags = 0;
-    CHECK(th11_read_snapshot(&session, s).tag == TH11_OK);
-    CHECK(s->lasers.size == 2 && !s->lasers.data[0].timed && s->lasers.data[0].angle == 3.125f);
+    REQUIRE(th11_read_snapshot(session, s).tag == TH11_OK);
+    REQUIRE(s->lasers.size == 2 && s->lasers.data);
+    CHECK(!s->lasers.data[0].timed && s->lasers.data[0].angle == 3.125f);
     CHECK(s->lasers.data[0].track == 0x2000 && s->lasers.data[1].track == 0x3000);
     CHECK(s->lasers.data[0].timer == 17 && s->lasers.data[0].growth == 4);
     CHECK(s->lasers.data[0].max_length == 128 && s->lasers.data[1].max_length == 256);
@@ -130,6 +123,20 @@ static int check(fixture *scene, th11_snapshot *s) {
     storage = s->enemies.data;
     th11_snapshot_clear(s);
     CHECK(storage && s->enemies.data == storage && !s->enemies.size && !s->lasers.size);
+}
+
+static void check_timed_lasers_and_contact_modes(test_context *test, fixture *scene, const th11_session *session,
+                                                 th11_snapshot *s) {
+    const uint32_t flags[] = {0, 2, 0x400000, 0, 0, 0x20};
+    const int timers[] = {-1, 0, 0, 1, 0, 0};
+    const uint32_t callbacks[] = {0, 0, 0, 0, 1, 0};
+    const unsigned char shots[] = {0, 8, 10, 2, 0x12, 2};
+    const uint32_t timed = 0x494abc;
+    const uint32_t phases[] = {3, 4, 2, 2, 2, 5};
+    const float widths[] = {2, 8, 16, 32, 56, 8};
+    th11_enemy *storage;
+    REQUIRE(th11_read_snapshot(session, s).tag == TH11_OK);
+    storage = s->enemies.data;
     memcpy(scene->rows[0], &timed, sizeof(timed));
     memcpy(scene->rows[0] + 0x18, &(int32_t){7}, 4);
     memcpy(scene->rows[0] + 0x60, &(float){8}, 4);
@@ -143,10 +150,11 @@ static int check(fixture *scene, th11_snapshot *s) {
         memcpy(scene->rows[0] + 0x5c, widths + i, sizeof(widths[i]));
         scene->bullet[0] = shots[i];
         scene->bullet[0x4b2] = i == 5 ? 3 : 1;
-        CHECK(th11_read_snapshot(&session, s).tag == TH11_OK);
-        CHECK(s->enemies.size == (i == 5 ? 0u : 1u));
+        REQUIRE(th11_read_snapshot(session, s).tag == TH11_OK);
+        REQUIRE(s->enemies.size == (i == 5 ? 0u : 1u));
         if (i < 5) {
             const th11_enemy *e = s->enemies.data;
+            REQUIRE(e);
             CHECK(e == storage && e->width == 40 && e->height == 40 && e->flags == flags[i] &&
                   e->contact_timer == timers[i]);
             CHECK(e->contact == (i == 0 ? TH11_CONTACT_CIRCLE : i == 4 ? TH11_CONTACT_CUSTOM : TH11_CONTACT_DISABLED));
@@ -155,10 +163,11 @@ static int check(fixture *scene, th11_snapshot *s) {
         CHECK(s->bullets.size == ((i == 3 || i == 4) ? 1u : 0u));
         if (s->bullets.size) {
             const th11_bullet *b = s->bullets.data;
+            REQUIRE(b);
             CHECK(b->flags == shots[i] && b->circular == (i == 4) && b->width == (i == 4 ? 28 : 14) &&
                   b->height == (i == 4 ? 28 : 6));
         }
-        CHECK(s->lasers.size == (i == 5 ? 1u : 2u));
+        REQUIRE(s->lasers.size == (i == 5 ? 1u : 2u) && s->lasers.data);
         CHECK(!s->lasers.data[s->lasers.size - 1].timed && s->lasers.data[s->lasers.size - 1].length == 128);
         if (i != 5) {
             const th11_laser *l = s->lasers.data;
@@ -168,44 +177,72 @@ static int check(fixture *scene, th11_snapshot *s) {
                   l->y == 115);
         }
     }
+}
+
+static void check_invalid_data_and_read_recovery(test_context *test, fixture *scene, const th11_session *session,
+                                                 th11_snapshot *s) {
+    th11_status status;
+    const float invalid = NAN, negative = -1;
+    const uint32_t type = 0x494a64;
+    scene->bullet[0] = 2;
     scene->game_speed = NAN;
-    CHECK(th11_read_snapshot(&session, s).tag == TH11_INVALID_DATA && !s->lasers.size);
+    CHECK(th11_read_snapshot(session, s).tag == TH11_INVALID_DATA && !s->lasers.size);
     scene->game_speed = 1;
     memcpy(scene->rows[1] + 0x48, &invalid, sizeof(invalid));
-    CHECK(th11_read_snapshot(&session, s).tag == TH11_INVALID_DATA);
+    CHECK(th11_read_snapshot(session, s).tag == TH11_INVALID_DATA);
     memset(scene->rows[1] + 0x48, 0, sizeof(float));
     scene->missing = true;
-    CHECK(th11_read_status(&session, &status).tag == TH11_OK && !status.loaded);
-    CHECK(th11_read_snapshot(&session, s).tag == TH11_NOT_LOADED);
+    CHECK(th11_read_status(session, &status).tag == TH11_OK && !status.loaded);
+    CHECK(th11_read_snapshot(session, s).tag == TH11_NOT_LOADED);
     scene->missing = false;
     scene->broken = true;
     scene->bullet[0x4b2] = 1;
-    CHECK(th11_read_snapshot(&session, s).tag == TH11_WIN32_ERROR);
+    CHECK(th11_read_snapshot(session, s).tag == TH11_WIN32_ERROR);
     CHECK(!s->lasers.size && !s->bullets.size && !s->items.size && !s->enemies.size);
     scene->broken = false;
-    CHECK(th11_read_snapshot(&session, s).tag == TH11_OK && s->bullets.size == 1);
+    REQUIRE(th11_read_snapshot(session, s).tag == TH11_OK && s->bullets.size == 1);
     memcpy(scene->bullet + 0x43c, (float[]){-250, 510}, 2 * sizeof(float));
-    CHECK(th11_read_snapshot(&session, s).tag == TH11_OK && s->bullets.size == 1);
+    REQUIRE(th11_read_snapshot(session, s).tag == TH11_OK && s->bullets.size == 1 && s->bullets.data);
     CHECK(s->bullets.data[0].x == -250 && s->bullets.data[0].y == 510);
     memcpy(scene->bullet + 0x448, &invalid, sizeof(invalid));
-    CHECK(th11_read_snapshot(&session, s).tag == TH11_INVALID_DATA);
+    CHECK(th11_read_snapshot(session, s).tag == TH11_INVALID_DATA);
     memset(scene->bullet + 0x448, 0, sizeof(float));
     memcpy(scene->bullet + 0x45c, &negative, sizeof(negative));
-    CHECK(th11_read_snapshot(&session, s).tag == TH11_INVALID_DATA);
+    CHECK(th11_read_snapshot(session, s).tag == TH11_INVALID_DATA);
     memcpy(scene->bullet + 0x45c, &invalid, sizeof(invalid));
-    CHECK(th11_read_snapshot(&session, s).tag == TH11_INVALID_DATA);
+    CHECK(th11_read_snapshot(session, s).tag == TH11_INVALID_DATA);
     memset(scene->rows[1], 0, sizeof(type));
-    CHECK(th11_read_snapshot(&session, s).tag == TH11_UNSUPPORTED_LASER);
-    return 0;
+    CHECK(th11_read_snapshot(session, s).tag == TH11_UNSUPPORTED_LASER);
+}
+
+static void run_scene(test_context *test,
+                      void (*check)(test_context *, fixture *, const th11_session *, th11_snapshot *)) {
+    fixture scene = {0};
+    th11_snapshot snapshot;
+    const th11_session session = {.process = &scene};
+    setup_scene(&scene);
+    th11_snapshot_init(&snapshot);
+    check(test, &scene, &session, &snapshot);
+    th11_snapshot_destroy(&snapshot);
+    th11_snapshot_destroy(&snapshot);
+}
+
+static void test_moving_lasers_and_storage(test_context *test) {
+    run_scene(test, check_moving_lasers_and_storage);
+}
+
+static void test_timed_lasers_and_contact_modes(test_context *test) {
+    run_scene(test, check_timed_lasers_and_contact_modes);
+}
+
+static void test_invalid_data_and_read_recovery(test_context *test) {
+    run_scene(test, check_invalid_data_and_read_recovery);
 }
 
 int main(void) {
-    fixture scene = {0};
-    th11_snapshot snapshot;
-    int result;
-    th11_snapshot_init(&snapshot);
-    result = check(&scene, &snapshot);
-    th11_snapshot_destroy(&snapshot);
-    th11_snapshot_destroy(&snapshot);
-    return result;
+    test_context context = {0};
+    RUN_TEST(&context, test_moving_lasers_and_storage);
+    RUN_TEST(&context, test_timed_lasers_and_contact_modes);
+    RUN_TEST(&context, test_invalid_data_and_read_recovery);
+    return test_result(&context);
 }

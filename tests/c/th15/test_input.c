@@ -1,4 +1,4 @@
-#include "../../src/th15/internal.h"
+#include "../../../src/th15/internal.h"
 
 static HWND active;
 static int sent, reject;
@@ -73,7 +73,7 @@ static UINT record(const INPUT *input) {
 #define AttachThreadInput(a, b, c) attach(a, b, c)
 #define GetKeyboardState(s) (memcpy(s, keyboard, sizeof(keyboard)) != NULL)
 #define SetKeyboardState(s) set_keyboard(s)
-#define PeekMessageW(m, w, a, b, f) ((void)(m), FALSE)
+#define PeekMessageW(m, w, a, b, f) ((void)(m))
 #define WaitForSingleObject(h, t) WAIT_TIMEOUT
 #define th15_read_memory read_memory
 #define OpenProcess(access, inherit, pid) ((HANDLE)2)
@@ -86,16 +86,24 @@ static UINT record(const INPUT *input) {
 #define CreateMutexW(a, b, c) ((HANDLE)1)
 #define GetLastError() 0
 #define CloseHandle(h) ((void)(h))
-#include "../../src/th15/input.c"
+#include "../../../src/th15/input.c"
 
-#define CHECK(x) \
-    do { \
-        if (!(x)) \
-            return __LINE__; \
-    } while (0)
+#include "test.h"
 
-int main(void) {
+static void reset_fixture(void) {
+    active = NULL;
+    sent = reject = 0;
+    memset(events, 0, sizeof(events));
+    memset(keyboard, 0, sizeof(keyboard));
+    attached = fail_attach = fail_detach = fail_restore = false;
+    flags = polls_until_active = notifications = 0;
+    activated = 1;
+    ticks = 0;
+}
+
+static void test_foreground_release_and_retry(test_context *test) {
     th15_session session = {.window = (HWND)1};
+    reset_fixture();
     CHECK(th15_start(&session).tag == TH15_INPUT_UNAVAILABLE);
     active = session.window;
     CHECK(th15_start(&session).tag == TH15_OK);
@@ -115,24 +123,36 @@ int main(void) {
     CHECK(th15_stop(&session).tag == TH15_WIN32_ERROR && session.lease && session.held);
     CHECK(th15_stop(&session).tag == TH15_OK && !session.lease && !session.held);
     CHECK(th15_stop(&session).tag == TH15_OK && sent == 10);
+    (void)th15_stop(&session);
+}
+
+static void test_background_attachment_rollback(test_context *test) {
+    th15_session session = {.window = (HWND)1};
+    reset_fixture();
     active = (HWND)2;
     fail_attach = true;
     CHECK(th15_start_background(&session).tag == TH15_WIN32_ERROR && !session.lease && !attached);
     fail_attach = false;
     CHECK(th15_start_background(&session).tag == TH15_OK && attached && active == (HWND)2);
     CHECK(th15_set_input(&session, TH15_UP | TH15_SHOOT).tag == TH15_OK);
-    CHECK(keyboard[VK_UP] == 0x80 && keyboard['Z'] == 0x80 && sent == 10);
+    CHECK(keyboard[VK_UP] == 0x80 && keyboard['Z'] == 0x80 && sent == 0);
     CHECK(th15_set_input(&session, 0x100).tag == TH15_INVALID_ARGUMENT);
-    CHECK(!session.lease && !attached && !keyboard[VK_UP] && !keyboard['Z'] && sent == 10);
+    CHECK(!session.lease && !attached && !keyboard[VK_UP] && !keyboard['Z'] && sent == 0);
     CHECK(th15_start_background(&session).tag == TH15_OK);
     CHECK(th15_set_input(&session, TH15_LEFT).tag == TH15_OK);
     fail_detach = true;
     CHECK(th15_stop(&session).tag == TH15_WIN32_ERROR && session.lease && attached && !keyboard[VK_LEFT]);
     active = session.window;
-    CHECK(th15_set_input(&session, TH15_RIGHT).tag == TH15_WIN32_ERROR && sent == 10 && !keyboard[VK_RIGHT]);
+    CHECK(th15_set_input(&session, TH15_RIGHT).tag == TH15_WIN32_ERROR && sent == 0 && !keyboard[VK_RIGHT]);
     fail_detach = false;
     CHECK(th15_stop(&session).tag == TH15_OK && !session.lease && !attached && !keyboard[VK_LEFT]);
 
+    (void)th15_stop(&session);
+}
+
+static void test_activation_restore_and_timeout(test_context *test) {
+    th15_session session = {.window = (HWND)1};
+    reset_fixture();
     active = (HWND)2;
     flags = 0x4603;
     activated = 0;
@@ -141,12 +161,20 @@ int main(void) {
     CHECK(activated && ticks == 6 && notifications == 1 && flags == 0x4203);
     fail_restore = true;
     CHECK(th15_stop(&session).tag == TH15_WIN32_ERROR && !attached && session.lease);
-    CHECK(th15_set_input(&session, TH15_RIGHT).tag == TH15_WIN32_ERROR && sent == 10);
+    CHECK(th15_set_input(&session, TH15_RIGHT).tag == TH15_WIN32_ERROR && sent == 0);
     fail_restore = false;
     CHECK(th15_stop(&session).tag == TH15_OK && !session.lease && flags == 0x4603 && !activated);
 
     ticks = notifications = 0;
     CHECK(th15_start_background(&session).tag == TH15_INPUT_UNAVAILABLE);
     CHECK(ticks == 250 && notifications == 2 && flags == 0x4603 && !session.lease && !attached);
-    return 0;
+    (void)th15_stop(&session);
+}
+
+int main(void) {
+    test_context context = {0};
+    RUN_TEST(&context, test_foreground_release_and_retry);
+    RUN_TEST(&context, test_background_attachment_rollback);
+    RUN_TEST(&context, test_activation_restore_and_timeout);
+    return test_result(&context);
 }

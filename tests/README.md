@@ -36,15 +36,66 @@ pixi run cmake --build build/core-only
 pixi run ctest --test-dir build/core-only --output-on-failure
 ```
 
+## C test organization
+
+CTest runs one executable per game/module; the lightweight
+[`c/support/test.h`](c/support/test.h) runner reports named cases inside each executable.
+Tests are grouped by game in `c/th10/`, `c/th11/` and `c/th15/`:
+
+- `test_api.c`: public headers and the real core library; invalid arguments, result tags and lifetimes.
+- `test_snapshot.c` / `test_resources.c`: synthetic memory scenes and storage reuse.
+- `test_input.c` / `test_keyboard.c`: fake-backed input failures, cleanup and key mapping.
+- `test_mapping.c`: included CPython binding, with interpreter setup/teardown.
+- `test_cli.c`: fake-backed CLI behavior; TH10 uses `cli_session.cmake` to check subprocess output.
+
+Public API tests link the core library. White-box `internal` tests may include the implementation
+and replace its dependencies, but must not also link another copy of that implementation.
+Do not enlarge the public API just to expose an internal function to tests.
+
+Each case is a `static void test_behavior(test_context *test)` function. Register it explicitly:
+
+```c
+#include "test.h"
+
+static void test_example(test_context *test) {
+    CHECK(2 + 2 == 4);
+}
+
+int main(void) {
+    test_context context = {0};
+    RUN_TEST(&context, test_example);
+    return test_result(&context);
+}
+```
+
+`CHECK` records a failure and continues; `REQUIRE` records a failure and returns from the
+current function. Both evaluate the expression once and remain enabled in Release builds.
+Use `REQUIRE` before dereferencing results whose existence is not guaranteed. It is not an
+exception or an automatic teardown mechanism: keep owned-resource cleanup in an outer fixture
+wrapper when a checking helper can return early. Run each independent case with a fresh fixture;
+retain sequences when testing transitions such as `clear`/reuse or failure/recovery.
+
+CTest names follow `th11_snapshot`, etc. Labels select games or dependency boundaries:
+
+```powershell
+pixi run ctest --test-dir build/dev -L th11 --output-on-failure
+pixi run ctest --test-dir build/dev -L binding --output-on-failure
+pixi run ctest --test-dir build/dev -R snapshot --output-on-failure
+```
+
+Available labels are `th10`, `th11`, `th15`, `core`, `internal`, `binding`, `cli` and `support`.
+The support test exercises failure reporting, continuing after failure and `REQUIRE` under
+`NDEBUG`; its deliberately failing nested run is expected and does not fail the outer test.
+CTest filters select executables, not individual cases.
+
 ## Adding tests
 
-- Extend [test_c_api.c](c/test_c_api.c) for public result tags, invalid arguments and session or snapshot lifetimes.
+- Extend the relevant game's module test rather than creating a new executable per assertion.
   Check both retained storage after `clear` and released storage after `destroy`.
-- [test_th11_api.c](c/test_th11_api.c) links only the public TH11 library. Exercise synthetic
-  scene reads and snapshot reuse in [test_th11_snapshot.c](c/test_th11_snapshot.c), without CPython.
-  [test_th11_input.c](c/test_th11_input.c) simulates failed attachment cleanup and lease retention.
-  Check tuple shapes and exception mapping separately in [test_th11_mapping.c](c/test_th11_mapping.c).
-- Use [test_native_mapping.c](c/test_native_mapping.c) for C-to-Python result mapping.
+- Keep fixture helpers local until they represent genuinely shared behavior. Shared runner code
+  belongs in `c/support/`; per-game target registration belongs in that game's `CMakeLists.txt`.
+- Check C-to-Python tuple shapes and exception mapping in the game's `test_mapping.c` separately
+  from native scene parsing.
 - Add `unittest` cases in `tests/python/test_*.py`. Reuse [fakes.py](python/fakes.py) for snapshots and sessions;
   patch the constructor the owner calls instead of injecting an already-owned session.
 - Keep performance comparisons separate from correctness assertions. Use synthetic scenes, not recorded runs.
